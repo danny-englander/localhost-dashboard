@@ -442,7 +442,8 @@ def capture(url, key):
 
 
 def shots_html(key):
-    """The site's screenshots, smallest first, each a link to the full-size image."""
+    """(row, newest): the site's screenshots, smallest first, each a link to the full-size image, and
+    the time the newest was taken (0 when there are none)."""
     items, newest = [], 0
     for name, label, width, height, _, _ in SIZES:
         path = os.path.join(SHOTS, key, f"{name}.png")
@@ -453,13 +454,34 @@ def shots_html(key):
                          f'<img src="/shots/{key}/{name}.png?v={mtime}" width="{width}" height="{height}" alt="" '
                          f'loading="lazy" decoding="async"><span class="small muted">{label} · {width}</span>'
                          f'<span class="sr-only"> screenshot (opens in a new tab)</span></a>')
-    out = ""
-    if items:
-        out = (f'<div class="shots">{"".join(items)}</div>'
-               f'<p class="small muted shots-time">Taken {time.strftime("%b %-d, %H:%M", time.localtime(newest))}</p>')
-    if key in shot_errors:
-        out += f'<p class="small muted shots-time">{glyph("×")} Screenshots failed: {html.escape(shot_errors[key])}</p>'
-    return out
+    return (f'<div class="shots">{"".join(items)}</div>' if items else ""), newest
+
+
+def shots_accordion(key, slug, name, live):
+    """The kit's page accordion (PageAccordion), closed: "Screenshots" and when they were taken; open,
+    every size and the Screenshots button (while the site is running). Nothing when there are no
+    screenshots and none can be taken."""
+    row, newest = shots_html(key)
+    error = shot_errors.get(key)
+    if not row and not live and not error:
+        return ""
+    if error:
+        status = "Last try failed"
+    elif newest:
+        status = f'Taken {time.strftime("%b %-d, %H:%M", time.localtime(newest))}'
+    else:
+        status = "None taken yet"
+    body = row
+    if error:
+        body += f'<p class="small muted shots-time">{glyph("×")} Screenshots failed: {html.escape(error)}</p>'
+    if live:
+        body += f'<div class="shots-actions">{shoot_button(f"project/{slug}", name, "Take screenshots" if not row else "Retake screenshots")}</div>'
+    elif row:
+        body += '<p class="small muted shots-time">Start the project to take them again.</p>'
+    return f"""<details class="page-acc shots-acc">
+    <summary><span><span class="page-acc-title">Screenshots</span><span class="page-acc-status">{status}</span></span><span class="acc-icon" aria-hidden="true"><i></i><i></i></span></summary>
+    <div class="page-acc-body">{body}</div>
+  </details>"""
 
 
 def open_button(target, name):
@@ -495,23 +517,31 @@ def project_card(project, number, ports, dirs, branch_name):
     name = html.escape(project["name"])
     title = (f'<a href="http://localhost:{live[0]}" target="_blank" rel="noopener">{name}'
              f'<span class="sr-only"> (opens in a new tab)</span></a>' if live else name)
-    shot, shot_html = project["screenshot"], ""
-    taken = shots_html(shot_key(project["dir"]))
-    if taken.startswith("<div"):
+    # Under the title, full width: the widescreen screenshot taken here, or else the projects.json image.
+    # The file's time in the address, so a new screenshot shows up without a stale cached copy.
+    shot, shot_html, hero = project["screenshot"], "", ""
+    key = shot_key(project["dir"])
+    wide = next((s for s in SIZES if s[0] == "wide"), None)
+    wide_path = os.path.join(SHOTS, key, "wide.png")
+    if any(os.path.isfile(os.path.join(SHOTS, key, f"{s[0]}.png")) for s in SIZES):
         shot = None             # screenshots taken here replace the projects.json one
+    if wide and os.path.isfile(wide_path):
+        v = int(os.path.getmtime(wide_path))
+        hero = (f'<a class="project-hero" href="/shots/{key}/wide.png?v={v}" target="_blank" rel="noopener">'
+                f'<img src="/shots/{key}/wide.png?v={v}" width="{wide[2]}" height="{wide[3]}" alt="" '
+                f'loading="lazy" decoding="async"><span class="sr-only">Widescreen screenshot of {html.escape(project["name"])} '
+                f'(opens in a new tab)</span></a>')
     elif shot and os.path.isfile(shot):
-        # The file's time in the address, so a new screenshot shows up without a stale cached copy
-        shot_html = (f'<img class="project-shot" src="/screenshot/{slug}?v={int(os.path.getmtime(shot))}" '
-                     f'alt="" loading="lazy" decoding="async">')
+        hero = (f'<img class="project-hero" src="/screenshot/{slug}?v={int(os.path.getmtime(shot))}" '
+                f'alt="" loading="lazy" decoding="async">')
     b = branch_name
     details = "<br>".join([f'<code>{html.escape(project["command"])}</code>',
                            html.escape(project["dir"].replace(home, "~"))]
                           + ([html.escape(f"on {b}")] if b else [])
                           + ([f'Port {project["port"]}'] if project["port"] and not live else [])
                           + ([f'{glyph("×")} Screenshot not found: {html.escape(shot.replace(home, "~"))}']
-                             if shot and not shot_html else []))
-    if taken:
-        shot_html += f'<div class="project-shots">{taken}</div>'
+                             if shot and not hero else []))
+    shot_html = shots_accordion(key, slug, name, bool(live))
     action = "stop" if live or alive else "start"
     button = (f'<form class="toggle" method="post" action="/{action}/{slug}" data-action="{action}">'
               f'<button class="btn-outline btn-outline--tertiary" type="submit" aria-label="{action.title()} {name}">'
@@ -519,7 +549,6 @@ def project_card(project, number, ports, dirs, branch_name):
     log = (f'<a class="btn-outline btn-outline--tertiary" href="/log/{slug}" target="_blank" rel="noopener" aria-label="Log for {name} (opens in a new tab)">'
            f'Log<span class="ext-arrow" aria-hidden="true">↗</span></a>' if os.path.exists(log_path(slug)) else "")
     # The kit's card: a 2px rule, the number beside the title, then the summary and the buttons
-    shoot = shoot_button(f"project/{slug}", name) if live else ""
     if os.path.isdir(project["dir"]):
         log = open_button(f"project/{slug}", name) + log
     log += (f'<a class="btn-outline btn-outline--tertiary" href="/edit?project={slug}" aria-label="Edit {name}">'
@@ -527,10 +556,11 @@ def project_card(project, number, ports, dirs, branch_name):
     card = f"""<li class="card project" id="project-{slug}">
   <span class="label num muted">{number:02d}</span>
   <h3 class="card-title">{title}</h3>
+  {hero}
   <p class="card-summary project-state" data-state="{"on" if live else "busy" if alive else "off"}">{state}</p>
   <p class="card-summary project-details">{details}</p>
+  <div class="project-actions">{button}{log}</div>
   {shot_html}
-  <div class="project-actions">{button}{shoot}{log}</div>
 </li>"""
     return card, bool(live)
 

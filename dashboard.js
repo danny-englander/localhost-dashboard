@@ -45,6 +45,11 @@ function swapIn(card, data, refocus) {
   const t = document.createElement("template");
   t.innerHTML = data.html.trim();
   const fresh = t.content.firstElementChild;
+  // An open Screenshots accordion stays open in the new card
+  if (card.querySelector(".shots-acc")?.open) {
+    const acc = fresh.querySelector(".shots-acc");
+    if (acc) acc.open = true;
+  }
   card.replaceWith(fresh);
   if (refocus) fresh.querySelector(refocus)?.focus();
   const count = document.getElementById("projects");

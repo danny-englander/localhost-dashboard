@@ -43,12 +43,13 @@ ul { list-style: none; }
    --accent-bright). This page's accent is azure, so the value is written out here. */
 .project-state[data-state="off"] .glyph { color: #ff5b3c; }
 .project-details { overflow-wrap: anywhere; }
-.project-shot {
-  grid-column: 2;
-  display: block; width: 100%; height: auto;
-  margin-top: 1rem;
+/* The widescreen screenshot (or the projects.json image), full width under the title */
+.project-hero { grid-column: 2; display: block; margin: 0.75rem 0 0.5rem 0; }
+img.project-hero, .project-hero img {
+  display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; object-position: top;
   border: 1px solid var(--rule);
 }
+a.project-hero:hover img { border-color: currentColor; }
 .project-actions { grid-column: 2; display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
 .project-actions form { margin: 0; }
 .project-actions .btn-outline { gap: 0.5rem; text-decoration: none; }
@@ -63,8 +64,6 @@ ul { list-style: none; }
 }
 .shot:hover img { border-color: currentColor; }
 .shots-time { margin-top: 0.5rem; }
-.project-shots { grid-column: 2; }
-.project-shots .shot img { height: 7rem; }
 
 /* Tabs: the kit's numbered panel tabs, as links between the two pages. The current one is full
    strength with the accent underline, like the kit's aria-selected tab. */
@@ -102,3 +101,16 @@ ul { list-style: none; }
 .project[aria-busy="true"] .project-actions > :not(.is-working) { opacity: 0.4; pointer-events: none; }
 .project-actions .is-working button { cursor: progress; }
 .project-state[data-state="busy"] .glyph { color: var(--accent-text); }
+
+/* Screenshots on a card: the kit's page accordion (PageAccordion) under the buttons, closed until
+   opened, holding every size and the button that takes them */
+.shots-acc { grid-column: 2; margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+.shots-acc > summary { cursor: pointer; }
+.shots-acc > summary:hover .page-acc-title { text-decoration: underline; text-underline-offset: 4px; }
+.shots-acc .shots { margin-top: 0; }
+.shots-acc .shot img { height: 7rem; }
+.shots-actions { margin-top: 1rem; }
+.shots-actions form { margin: 0; }
+.shots-actions .btn-outline { gap: 0.5rem; }
+.shots-acc .page-acc-body { animation: acc-in 450ms var(--ease-out); }
+@media (prefers-reduced-motion: reduce) { .shots-acc .page-acc-body { animation: none; } }

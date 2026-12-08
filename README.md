@@ -8,7 +8,7 @@ Run `python3 localhosts.py`, then open **http://localhost:9999**. On a Mac it ca
 
 ## Two tabs
 
-- **01 Dashboard** shows a card for each project in your `projects.json` and nothing else. Each card has its status, its command, folder and git branch ("on main"), and buttons to **▶ Start** or **■ Stop** it, take **Screenshots**, **Open folder** in Finder, read its **Log** and **Edit** it. Press **Refresh** (or reload the page) to check again what's running. Start, Stop and Screenshots work in place: the button shows a spinner while the server works, then the card (and the running count) updates, without reloading the page or losing your place on it. A project that's still starting is followed until it's up, for up to 90 seconds.
+- **01 Dashboard** shows a card for each project in your `projects.json` and nothing else. Each card has its status, its command, folder and git branch ("on main"), and buttons to **▶ Start** or **■ Stop** it, **Open folder** in Finder, read its **Log** and **Edit** it. Its screenshots fold into a **Screenshots** accordion under the buttons. Press **Refresh** (or reload the page) to check again what's running. Start, Stop and Screenshots work in place: the button shows a spinner while the server works, then the card (and the running count) updates, without reloading the page or losing your place on it. A project that's still starting is followed until it's up, for up to 90 seconds.
 - **02 Add project** is a form for a new project. Its fields are the ones in `projects.json` below, each with a hint (the Folder field suggests the folders in `~/Projects` as you type), and a mistake (like a folder that doesn't exist) comes back marked, with what you typed kept. **Edit** on a card opens the same form filled in, with a **Delete project** button too. Deleting takes the project off the dashboard; its folder, log and screenshots stay.
 
 No dependencies: just Python 3 and macOS's built-in `lsof`. See "Requirements".
@@ -57,7 +57,7 @@ Projects the dashboard started keep running if the dashboard restarts, but it no
 
 ## Screenshots
 
-Every running project has a **Screenshots** button. It takes three screenshots of the site's home page and shows them under it, side by side. Click one to open it at full size.
+Each card has a **Screenshots** accordion under its buttons, the kit's PageAccordion: closed, it says when they were taken; open, it shows all three side by side, with a **Take screenshots** (or **Retake screenshots**) button while the project is running. It takes three screenshots of the site's home page. Click one to open it at full size.
 
 | Name | Width × height | Pixel density | Touch |
 | --- | --- | --- | --- |
@@ -72,7 +72,7 @@ python3 localhosts.py --screenshots
 ```
 
 - They're saved in `~/.config/localhosts/screenshots/`, one folder per project, named after its folder's path in `~/Projects` (`swiss-minimal-site/mobile.png`, `tablet.png`, `wide.png`). Taking them again replaces them.
-- On a card they replace the `screenshot` image from `projects.json`.
+- On a card, the widescreen one also sits full width under the project's name. Screenshots taken here replace the `screenshot` image from `projects.json`, which otherwise takes the widescreen one's place.
 - They use Google Chrome without opening a window, through its DevTools pipe. Chromium, Microsoft Edge or Brave work too. Each size is emulated as a device, so a page's `<meta name="viewport">` and its media queries apply as on a real phone or tablet. Plain `--window-size` can't do that: Chrome won't make a window narrower than 500px.
 - Each size loads the page fresh, waits for it and its fonts to load, then one more second for scripts and animations. The screenshot is the first screen, not the whole page.
 - Dev-server toolbars (Astro's, the Next.js indicator, Nuxt DevTools) are hidden in the screenshots. Error overlays aren't, so you'll see a broken page as broken.
