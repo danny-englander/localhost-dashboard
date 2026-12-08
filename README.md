@@ -4,18 +4,47 @@ A tiny dark-mode dashboard for the local dev servers you work on, on a Mac. List
 
 Run `python3 localhosts.py`, then open **http://localhost:9999**. On a Mac it can also start itself at login: see "Starting it at login".
 
-![The dashboard listing four local dev servers, each with its page title, port, git branch, program and folder](home.png)
+![The Dashboard tab: Refresh, Screenshot all and Add project above "8 of 8 running", then a grid of project cards, each with its name, a widescreen screenshot of the site, its status, command, folder and git branch, Stop, Open folder, Log and Edit buttons, and a closed Screenshots accordion saying when they were taken](home.png)
 
 ## Two tabs
 
-- **01 Dashboard** shows a card for each project in your `projects.json` and nothing else, in alphabetical order (the file keeps its own order). Each card has its status, its command, folder and git branch ("on main"), and buttons to **▶ Start** or **■ Stop** it, **Open folder** in Finder, read its **Log** and **Edit** it. Its screenshots fold into a **Screenshots** accordion under the buttons. Press **Refresh** (or reload the page) to check again what's running. Start, Stop and Screenshots work in place: the button shows a spinner while the server works, then the card (and the running count) updates, without reloading the page or losing your place on it. A project that's still starting is followed until it's up, for up to 90 seconds.
-- **02 Add project** is a form for a new project. Its fields are the ones in `projects.json` below, each with a hint (the Folder field suggests the folders in `~/Projects` as you type), and a mistake (like a folder that doesn't exist) comes back marked, with what you typed kept. **Edit** on a card opens the same form filled in, with a **Delete project** button too. Deleting takes the project off the dashboard; its folder, log and screenshots stay.
+The page has two tabs, the kit's numbered tabs: **01 Dashboard** and **02 Add project** (**Edit project** while you edit one). Each tab is its own page, so each has its own address and works without script.
+
+### 01 Dashboard
+
+A card for each project in your `projects.json`, and nothing else, in alphabetical order by name. The file keeps its own order; only the page sorts it. Above the cards:
+
+- **↻ Refresh** checks again what's running (so does reloading the page).
+- **Screenshot all** takes screenshots of every running project. It's hidden while none is running.
+- **+ Add project** opens the form.
+- The heading counts what's running: "3 of 8 running".
+
+Each card, top to bottom:
+
+- **The project's name**, a link to its site while it's running.
+- **Its widescreen screenshot**, full width, linking to the full-size image. Without screenshots taken here, the `screenshot` image from `projects.json` goes there instead (see "Screenshots").
+- **Its status**: ● Running on localhost:4321 (in the accent color), ◐ Starting…, ● Stopped (in vermilion), × Stopped with an exit code (see the log), or × Folder not found.
+- **Its command, folder, git branch** ("on main") and, while it's stopped, its port when it has one.
+- **Buttons**: **▶ Start** or **■ Stop**, **Open folder** (in Finder), **Log ↗** (once there is one) and **Edit**.
+- **A Screenshots accordion**, closed until you open it, holding all three screenshots and the button that takes them (see "Screenshots").
+
+**Start, Stop and Screenshots work in place.** The button shows a spinner and "Starting…", "Stopping…" or "Taking screenshots…" while the server works, and the card's other buttons dim. Then the card and the running count update, without reloading the page or losing your place on it, and an open Screenshots accordion stays open. Start follows the project until it's up, for up to 90 seconds; Stop, until it's down, for up to 20. A project that's starting when the page loads (started in another tab, say) is followed the same way. Screen readers hear each change, such as "Filmstrip: ● Running on localhost:5050".
+
+### 02 Add project
+
+![The Add project tab: "Add a project", a note that it saves to ~/.config/localhosts/projects.json and keeps the old file as projects.json.bak, then the Name, Folder and Command fields, Folder and Command marked required, each with a hint under it](form.png)
+
+A form for a new project, writing to `projects.json`. Its fields are the file's keys (see "Projects" below): **Name**, **Folder** and **Command** (both required), **Port** and **Screenshot image**, each with a hint under it. The Folder field suggests the folders in `~/Projects` as you type.
+
+A mistake comes back marked on its field, with everything you typed kept: a missing or relative folder, a folder that doesn't exist, a missing command, a port that isn't a number from 1 to 65535 (or is the dashboard's own 9999), or an image that isn't a PNG, JPEG, WebP, GIF or AVIF file. A saved project lands on the Dashboard at its card.
+
+**Edit** on a card opens the same form filled in, with **Save changes** and a **Delete project** button, which asks first. Deleting takes the project out of `projects.json`; its folder, log and screenshots stay.
 
 No dependencies: just Python 3 and macOS's built-in `lsof`. See "Requirements".
 
-## Projects: start and stop your dev servers
+## Projects: projects.json
 
-Your projects live in `~/.config/localhosts/projects.json`, one Swiss Minimal card each on the Dashboard. A card's status is ● running in the accent color, ◐ starting, or ● stopped in vermilion. The Add project tab writes this file for you; you can also edit it by hand. It looks like this:
+Your projects live in `~/.config/localhosts/projects.json`. The Add project tab writes this file for you, and you can also edit it by hand. It looks like this:
 
 ```json
 {
@@ -29,11 +58,11 @@ Your projects live in `~/.config/localhosts/projects.json`, one Swiss Minimal ca
 - `dir` and `command` are required: the folder to run in and what you'd type there in a terminal.
 - `name` is what the page shows. Without it, the folder's name.
 - `port` is optional, and most projects can leave it out: dev servers like Astro, Vite and Next.js pick a free port each time they start, and the dashboard finds it anyway. Without a `port`, the project is running when a dev server (Node, Python, Ruby, PHP, Deno, Bun, Java, Go, Hugo, Jekyll, Caddy, nginx and similar: `DEV_COMMANDS` in `localhosts.py`) started in its folder is listening, and Stop ends that server; other programs open in the folder, like an editor or an AI agent, are left out so Stop never ends them. Give a `port` when the server always uses the same one and the folder can't find it: it runs from another folder (a subfolder of a monorepo, say), or it isn't one of those dev tools. With a `port`, the project is running when something is listening on that port, and Stop ends what's listening there.
-- `screenshot` is optional: an image shown on the project's card, until you take screenshots with the card's **Screenshots** button (see "Screenshots"). A path relative to `projects.json`'s folder (`screenshots/site.png` is `~/.config/localhosts/screenshots/site.png`), or a full path. PNG, JPEG, WebP, GIF or AVIF. SVG isn't accepted, since an SVG can carry script that would run as the dashboard. A missing file shows "Screenshot not found" on the card.
+- `screenshot` is optional: an image shown full width under the project's name, until you take screenshots from its Screenshots accordion (see "Screenshots"). A path relative to `projects.json`'s folder (`screenshots/site.png` is `~/.config/localhosts/screenshots/site.png`), or a full path. PNG, JPEG, WebP, GIF or AVIF. SVG isn't accepted, since an SVG can carry script that would run as the dashboard. A missing file shows "Screenshot not found" on the card.
 
-The form saves the file one project per line, as above, and keeps the previous version as `projects.json.bak` beside it. If the file changed since you opened the form (edited by hand, or in another tab), the save is refused so it never lands on the wrong project. A file the form can't read, such as one with a JSON mistake, is never written over. Renaming a project starts a new log file, since logs are named after the project.
+The form saves the file one project per line, as above, in the order you added them (the Dashboard sorts them by name). It keeps any other keys an entry has, and keeps the previous file as `projects.json.bak` beside it. If the file changed since you opened the form (edited by hand, or in another tab), the save is refused so it never lands on the wrong project. A file the form can't read, such as one with a JSON mistake, is never written over. Renaming a project starts a new log file, since logs are named after the project.
 
-To start from the example instead of the form, copy [`projects.example.json`](projects.example.json) from this repository and edit it:
+Without a `projects.json`, the Dashboard says there are no projects yet and links to the form, which creates the file. To start from the example instead, copy [`projects.example.json`](projects.example.json) from this repository and edit it:
 
 ```bash
 mkdir -p ~/.config/localhosts/screenshots
@@ -43,9 +72,9 @@ mkdir -p ~/.config/localhosts/screenshots
 cp projects.example.json ~/.config/localhosts/projects.json
 ```
 
-The file is read on every page load, so edits show up when you press Refresh. The file lives outside the repository because it holds your own folders and commands.
+The file is read on every page load, so edits by hand show up when you press Refresh. The file lives outside the repository because it holds your own folders and commands.
 
-**How Start runs a command.** It opens your login shell (zsh on a Mac) as if in a new terminal, so your `PATH`, nvm, Homebrew and the like are set up, changes to `dir`, and runs `command`. When the folder or one above it has an `.nvmrc`, it runs `nvm use` first, so each project gets the Node version it asks for. A server takes a few seconds to come up: the project shows ◐ Starting until you press Refresh.
+**How Start runs a command.** It opens your login shell (zsh on a Mac) as if in a new terminal, so your `PATH`, nvm, Homebrew and the like are set up, changes to `dir`, and runs `command`. When the folder or one above it has an `.nvmrc`, it runs `nvm use` first, so each project gets the Node version it asks for. A server takes a few seconds to come up: the card shows ◐ Starting… and updates itself once it's up. (Without script, press Refresh.)
 
 **Stop** ends the command and everything it started. For a project you started some other way, such as in a terminal, it stops the processes listening on that project's ports.
 
@@ -53,17 +82,24 @@ The file is read on every page load, so edits show up when you press Refresh. Th
 
 Projects the dashboard started keep running if the dashboard restarts, but it no longer knows it started them: Stop then works like it does for a server you started yourself, through the project's ports.
 
-**Safety.** The page can run commands, so the server only accepts Start, Stop and form saves from its own page: a request needs the dashboard's address as its `Origin` and `Host`, and the page can't be shown inside another site's frame. Another website you visit can't press the buttons or save a project for you, and only the commands in your own `projects.json` can run.
+## Safety
+
+The page can run commands and write `projects.json`, so the server only accepts its buttons (Start, Stop, Screenshots, Open folder) and its form (save, delete) from its own page: a request needs the dashboard's address as its `Origin` and `Host`, and the page can't be shown inside another site's frame. Another website you visit can't press the buttons or change a project for you, and only the commands in your own `projects.json` can run. The server only listens on 127.0.0.1, so other computers can't reach it.
 
 ## Screenshots
 
-Each card has a **Screenshots** accordion under its buttons, the kit's PageAccordion: closed, it says when they were taken; open, it shows all three side by side, with a **Take screenshots** (or **Retake screenshots**) button while the project is running. It takes three screenshots of the site's home page. Click one to open it at full size.
+The dashboard takes three screenshots of each project's home page, at these sizes:
 
 | Name | Width × height | Pixel density | Touch |
 | --- | --- | --- | --- |
 | Mobile | 390 × 844 | 2× | Yes |
 | Tablet | 768 × 1024 | 2× | Yes |
 | Widescreen | 1920 × 1080 | 1× | No |
+
+On a card:
+
+- The widescreen one sits full width under the project's name.
+- All three are in the **Screenshots** accordion under the card's buttons (the kit's PageAccordion). Closed, it says when they were taken ("Taken Dec 8, 12:34"), "None taken yet", or "Last try failed". Open, it shows them side by side, each a link to the full-size image, with **Take screenshots** (or **Retake screenshots**) while the project is running. When it's stopped, the accordion says to start it to take them again. A stopped project with no screenshots has no accordion.
 
 **Screenshot all**, beside Refresh, takes them for every running project, three at a time. Each site takes about five seconds. To take them without the page, for example from a scheduled job:
 
@@ -72,21 +108,21 @@ python3 localhosts.py --screenshots
 ```
 
 - They're saved in `~/.config/localhosts/screenshots/`, one folder per project, named after its folder's path in `~/Projects` (`swiss-minimal-site/mobile.png`, `tablet.png`, `wide.png`). Taking them again replaces them.
-- On a card, the widescreen one also sits full width under the project's name. Screenshots taken here replace the `screenshot` image from `projects.json`, which otherwise takes the widescreen one's place.
+- Screenshots taken here replace the `screenshot` image from `projects.json`, which otherwise takes the widescreen one's place.
 - They use Google Chrome without opening a window, through its DevTools pipe. Chromium, Microsoft Edge or Brave work too. Each size is emulated as a device, so a page's `<meta name="viewport">` and its media queries apply as on a real phone or tablet. Plain `--window-size` can't do that: Chrome won't make a window narrower than 500px.
 - Each size loads the page fresh, waits for it and its fonts to load, then one more second for scripts and animations. The screenshot is the first screen, not the whole page.
 - Dev-server toolbars (Astro's, the Next.js indicator, Nuxt DevTools) are hidden in the screenshots. Error overlays aren't, so you'll see a broken page as broken.
-- To change the sizes, the folder or the wait, edit `SIZES`, `PROJECTS_DIR` and `SETTLE` at the top of `localhosts.py`.
+- To change the sizes, the folder or the wait, edit `SIZES`, `PROJECTS_DIR` and `SETTLE` at the top of `localhosts.py`. `PROJECTS_DIR` is also the folder the form's Folder field suggests from.
 
 ## Styling
 
-The page uses the [Swiss Minimal](https://www.swissminimal.ch) design kit in dark mode with the azure accent: a page title, the kit's numbered tabs, then its card grid on the Dashboard and its underline form fields on Add project.
+The page uses the [Swiss Minimal](https://www.swissminimal.ch) design kit in dark mode with the azure accent: a page title, the kit's numbered tabs, then its card grid with a PageAccordion on each card on the Dashboard, and its underline form fields (with its ⁕ required mark) on Add project.
 
 - `swiss/kit/theme.css` and `swiss/kit/fonts.css`: copied from the kit, unchanged. The kit runs as plain CSS here, with no Tailwind.
 - `swiss/fonts/`: Overused Grotesk and Source Code Pro, each with its license (SIL OFL 1.1).
-- `site.css`: the section header grid, which the kit writes with Tailwind classes, written out with the kit's tokens, plus the cards' extras and the form's layout.
+- `site.css`: the section header grid, which the kit writes with Tailwind classes, written out with the kit's tokens, plus the tabs as links, the cards' extras (the full-width screenshot, the Screenshots accordion, the spinner) and the form's layout and errors.
 - Icons are glyphs from Overused Grotesk itself (▶ ■ ● ◐ × ↻ ↗), so they match the type. The GitHub logo in the footer is the one SVG.
-- `dashboard.js`: makes the card buttons work in place. Without it, every button still works by reloading the page.
+- `dashboard.js`: makes Start, Stop and Screenshots work in place, and asks before Delete project. Without it, every button still works by reloading the page. The spinner turns slower when the system asks for reduced motion.
 - `favicon.svg`: the kit's square favicon.
 
 To pick up a newer version of the kit, copy those two CSS files and the fonts over again.
