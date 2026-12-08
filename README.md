@@ -1,26 +1,21 @@
 # localhosts
 
-A tiny dark-mode landing page that lists every local dev server running on this Mac, with a clickable link to each.
+A tiny dark-mode dashboard for the local dev servers you work on, on a Mac. List your projects once, then start, stop, open, screenshot and read the log of each from one page.
 
 Run `python3 localhosts.py`, then open **http://localhost:9999**. On a Mac it can also start itself at login: see "Starting it at login".
 
 ![The dashboard listing four local dev servers, each with its page title, port, git branch, program and folder](home.png)
 
-## What it shows
+## Two tabs
 
-- Each server that's listening and answers with a real page, labeled with the page's own title and the project folder it was started from.
-- The git branch checked out in that folder ("on main"), when the folder is in a git repository.
-- Servers that return an error (like "not found") or don't answer within 2 seconds are hidden.
-- Press **Refresh** under the title (or reload the page) to rescan.
-- To also see non-dev apps (Adobe, Control Center, etc.) and the servers with no page, open **http://localhost:9999/?all=1**.
-
-It only checks common dev tools: Node, Python, Ruby, PHP, Deno, Bun, Java, Go, Hugo, Jekyll, Caddy, nginx and similar. To add another, edit `DEV_COMMANDS` in `localhosts.py`.
+- **01 Dashboard** shows a card for each project in your `projects.json` and nothing else. Each card has its status, its command, folder and git branch ("on main"), and buttons to **▶ Start** or **■ Stop** it, take **Screenshots**, **Open folder** in Finder, read its **Log** and **Edit** it. Press **Refresh** (or reload the page) to check again what's running. Start, Stop and Screenshots work in place: the button shows a spinner while the server works, then the card (and the running count) updates, without reloading the page or losing your place on it. A project that's still starting is followed until it's up, for up to 90 seconds.
+- **02 Add project** is a form for a new project. Its fields are the ones in `projects.json` below, each with a hint (the Folder field suggests the folders in `~/Projects` as you type), and a mistake (like a folder that doesn't exist) comes back marked, with what you typed kept. **Edit** on a card opens the same form filled in, with a **Delete project** button too. Deleting takes the project off the dashboard; its folder, log and screenshots stay.
 
 No dependencies: just Python 3 and macOS's built-in `lsof`. See "Requirements".
 
 ## Projects: start and stop your dev servers
 
-List your projects in `~/.config/localhosts/projects.json` and the page gets a **Projects** section under the running servers, one Swiss Minimal card per project. Each card has a **▶ Start** or **■ Stop** button, its status (● running in the accent color, ◐ starting, ● stopped in vermilion) and a **Log** button. Without the file, the section doesn't appear.
+Your projects live in `~/.config/localhosts/projects.json`, one Swiss Minimal card each on the Dashboard. A card's status is ● running in the accent color, ◐ starting, or ● stopped in vermilion. The Add project tab writes this file for you; you can also edit it by hand. It looks like this:
 
 ```json
 {
@@ -33,10 +28,12 @@ List your projects in `~/.config/localhosts/projects.json` and the page gets a *
 
 - `dir` and `command` are required: the folder to run in and what you'd type there in a terminal.
 - `name` is what the page shows. Without it, the folder's name.
-- `port` is optional but best given when you know it. With it, the project is running when something is listening on that port, and Stop ends what's listening there. Without it, the project is running when a dev server (Node, Python and the other tools under "What it shows") started in its folder is listening; other programs open in the folder, like an editor or an AI agent, are left out so Stop never ends them.
-- `screenshot` is optional: an image shown on the project's card. A path relative to `projects.json`'s folder (`screenshots/site.png` is `~/.config/localhosts/screenshots/site.png`), or a full path. PNG, JPEG, WebP, GIF or AVIF. SVG isn't accepted, since an SVG can carry script that would run as the dashboard. A missing file shows "Screenshot not found" on the card.
+- `port` is optional but best given when you know it. With it, the project is running when something is listening on that port, and Stop ends what's listening there. Without it, the project is running when a dev server (Node, Python, Ruby, PHP, Deno, Bun, Java, Go, Hugo, Jekyll, Caddy, nginx and similar: `DEV_COMMANDS` in `localhosts.py`) started in its folder is listening; other programs open in the folder, like an editor or an AI agent, are left out so Stop never ends them.
+- `screenshot` is optional: an image shown on the project's card, until you take screenshots with the card's **Screenshots** button (see "Screenshots"). A path relative to `projects.json`'s folder (`screenshots/site.png` is `~/.config/localhosts/screenshots/site.png`), or a full path. PNG, JPEG, WebP, GIF or AVIF. SVG isn't accepted, since an SVG can carry script that would run as the dashboard. A missing file shows "Screenshot not found" on the card.
 
-To start, copy [`projects.example.json`](projects.example.json) from this repository and edit it:
+The form saves the file one project per line, as above, and keeps the previous version as `projects.json.bak` beside it. If the file changed since you opened the form (edited by hand, or in another tab), the save is refused so it never lands on the wrong project. A file the form can't read, such as one with a JSON mistake, is never written over. Renaming a project starts a new log file, since logs are named after the project.
+
+To start from the example instead of the form, copy [`projects.example.json`](projects.example.json) from this repository and edit it:
 
 ```bash
 mkdir -p ~/.config/localhosts/screenshots
@@ -44,12 +41,6 @@ mkdir -p ~/.config/localhosts/screenshots
 
 ```bash
 cp projects.example.json ~/.config/localhosts/projects.json
-```
-
-To take a screenshot of a running site, use Chrome without opening a window (swap in the port and a file name):
-
-```bash
-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars --window-size=1440,900 --screenshot="$HOME/.config/localhosts/screenshots/site.png" http://localhost:4321/
 ```
 
 The file is read on every page load, so edits show up when you press Refresh. The file lives outside the repository because it holds your own folders and commands.
@@ -62,16 +53,40 @@ The file is read on every page load, so edits show up when you press Refresh. Th
 
 Projects the dashboard started keep running if the dashboard restarts, but it no longer knows it started them: Stop then works like it does for a server you started yourself, through the project's ports.
 
-**Safety.** The page can run commands, so the server only accepts Start and Stop from its own page: a request needs the dashboard's address as its `Origin` and `Host`, and the page can't be shown inside another site's frame. Another website you visit can't press the buttons for you, and only the commands in your own `projects.json` can run.
+**Safety.** The page can run commands, so the server only accepts Start, Stop and form saves from its own page: a request needs the dashboard's address as its `Origin` and `Host`, and the page can't be shown inside another site's frame. Another website you visit can't press the buttons or save a project for you, and only the commands in your own `projects.json` can run.
+
+## Screenshots
+
+Every running project has a **Screenshots** button. It takes three screenshots of the site's home page and shows them under it, side by side. Click one to open it at full size.
+
+| Name | Width × height | Pixel density | Touch |
+| --- | --- | --- | --- |
+| Mobile | 390 × 844 | 2× | Yes |
+| Tablet | 768 × 1024 | 2× | Yes |
+| Widescreen | 1920 × 1080 | 1× | No |
+
+**Screenshot all**, beside Refresh, takes them for every running project, three at a time. Each site takes about five seconds. To take them without the page, for example from a scheduled job:
+
+```bash
+python3 localhosts.py --screenshots
+```
+
+- They're saved in `~/.config/localhosts/screenshots/`, one folder per project, named after its folder's path in `~/Projects` (`swiss-minimal-site/mobile.png`, `tablet.png`, `wide.png`). Taking them again replaces them.
+- On a card they replace the `screenshot` image from `projects.json`.
+- They use Google Chrome without opening a window, through its DevTools pipe. Chromium, Microsoft Edge or Brave work too. Each size is emulated as a device, so a page's `<meta name="viewport">` and its media queries apply as on a real phone or tablet. Plain `--window-size` can't do that: Chrome won't make a window narrower than 500px.
+- Each size loads the page fresh, waits for it and its fonts to load, then one more second for scripts and animations. The screenshot is the first screen, not the whole page.
+- Dev-server toolbars (Astro's, the Next.js indicator, Nuxt DevTools) are hidden in the screenshots. Error overlays aren't, so you'll see a broken page as broken.
+- To change the sizes, the folder or the wait, edit `SIZES`, `PROJECTS_DIR` and `SETTLE` at the top of `localhosts.py`.
 
 ## Styling
 
-The page uses the [Swiss Minimal](https://www.swissminimal.ch) design kit in dark mode with the azure accent: a page title, then the kit's list row section, numbered with accent number circles.
+The page uses the [Swiss Minimal](https://www.swissminimal.ch) design kit in dark mode with the azure accent: a page title, the kit's numbered tabs, then its card grid on the Dashboard and its underline form fields on Add project.
 
 - `swiss/kit/theme.css` and `swiss/kit/fonts.css`: copied from the kit, unchanged. The kit runs as plain CSS here, with no Tailwind.
 - `swiss/fonts/`: Overused Grotesk and Source Code Pro, each with its license (SIL OFL 1.1).
-- `site.css`: the list row grid, which the kit writes with Tailwind classes, written out with the kit's tokens.
+- `site.css`: the section header grid, which the kit writes with Tailwind classes, written out with the kit's tokens, plus the cards' extras and the form's layout.
 - Icons are glyphs from Overused Grotesk itself (▶ ■ ● ◐ × ↻ ↗), so they match the type. The GitHub logo in the footer is the one SVG.
+- `dashboard.js`: makes the card buttons work in place. Without it, every button still works by reloading the page.
 - `favicon.svg`: the kit's square favicon.
 
 To pick up a newer version of the kit, copy those two CSS files and the fonts over again.
@@ -151,6 +166,7 @@ To remove it for good, turn it off and then delete the `.plist` file.
 - **macOS.** It should mostly work on Linux, as it relies on `lsof`, which you may need to install, but it hasn't been tested there. It doesn't work on Windows.
 - **Python 3.8 or newer.** It uses only Python's standard library, so there's nothing to install.
 - **Git**, for the branch line. It calls `/usr/bin/git`, which macOS offers to install with the Xcode command line tools the first time it's used. Without git, the page still works and leaves the branch line out.
+- **Google Chrome** (or Chromium, Edge or Brave), for screenshots only.
 - **Port 9999 free.** Otherwise it stops with "Address already in use". With the login item on, that includes running a second copy by hand.
 
 ## License

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Tiny landing page listing every local dev server that's listening.
+"""Tiny dashboard for the dev servers listed in ~/.config/localhosts/projects.json.
 
 Run:  python3 localhosts.py      then open http://localhost:9999
-Press Refresh (or reload the page) to rescan. Add ?all=1 to include non-dev apps.
-With ~/.config/localhosts/projects.json, a Projects section starts and stops your dev servers.
+The Dashboard tab starts and stops each project, shows its log and takes screenshots of it.
+The Add project tab is a form that adds, edits and deletes projects in projects.json.
+Screenshots buttons take mobile, tablet and widescreen shots of a site with headless Chrome.
+Run:  python3 localhosts.py --screenshots      to take them for every running project, without the page.
 """
-import getpass, html, json, os, pwd, re, signal, subprocess, threading, time, urllib.request, urllib.error
+import base64, getpass, hashlib, html, json, os, pwd, re, select, shutil, signal, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -17,6 +19,22 @@ LOGS = os.path.expanduser("~/Library/Logs/localhosts")
 # Screenshot types the page will show. No SVG: opened on its own, an SVG could run script as this dashboard.
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
                ".gif": "image/gif", ".avif": "image/avif"}
+
+# Screenshots: running sites started in this folder get a Screenshots button (projects in projects.json
+# get one wherever they are). Each size: file name, label, CSS width and height, pixel density, and
+# whether to emulate a touch device (which also makes the page's <meta name="viewport"> apply).
+PROJECTS_DIR = os.path.realpath(os.path.expanduser("~/Projects"))
+SHOTS = os.path.expanduser("~/.config/localhosts/screenshots")
+SIZES = [("mobile", "Mobile", 390, 844, 2, True),
+         ("tablet", "Tablet", 768, 1024, 2, True),
+         ("wide", "Widescreen", 1920, 1080, 1, False)]
+SETTLE = 1.0                 # seconds to wait after the page and its fonts load, for scripts and animations
+# Dev-server toolbars hidden in screenshots (Astro's, Next.js's indicator, Nuxt DevTools). Error overlays stay.
+HIDE_IN_SHOTS = "astro-dev-toolbar, nextjs-portal, #nuxt-devtools-container { display: none !important; }"
+CHROMES = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+           "/Applications/Chromium.app/Contents/MacOS/Chromium",
+           "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+           "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"]
 
 
 def listening():
@@ -44,17 +62,6 @@ def cwds(pids):
     return res
 
 
-def probe(port):
-    """Fetch the home page. Returns (ok, title): ok means it answered with a real page."""
-    try:
-        with urllib.request.urlopen(f"http://localhost:{port}/", timeout=2) as r:
-            text = r.read(65536).decode("utf-8", "replace")
-            m = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
-            return True, html.unescape(m.group(1).strip()) if m else ""
-    except Exception:
-        return False, ""
-
-
 def branch(folder):
     """The git branch checked out in folder, a short commit id if detached, or "" outside a repo."""
     if not folder or folder == "/":
@@ -66,11 +73,6 @@ def branch(folder):
         return git("branch", "--show-current") or (f"detached at {sha}" if (sha := git("rev-parse", "--short", "HEAD")) else "")
     except Exception:
         return ""
-
-
-def num_mark(n):
-    """A row number in the kit's accent number circle. Circles hold two digits; past 99, plain."""
-    return f'<span class="num-circle num-circle--accent"><span>{n:02d}</span></span>' if n < 100 else str(n)
 
 
 def glyph(char):
@@ -123,8 +125,105 @@ def load_projects():
                 problems.append(f'Project {i}: the screenshot should be a PNG, JPEG, WebP, GIF or AVIF file.')
                 shot = None
         projects.append({"slug": slug, "name": name.strip(), "dir": folder, "command": p["command"].strip(),
-                         "port": port, "screenshot": shot})
+                         "port": port, "screenshot": shot, "index": i - 1})
     return projects, problems
+
+
+# ---------- Writing projects.json, for the Add project form ----------
+
+config_lock = threading.Lock()   # one read-change-write of projects.json at a time
+FIELDS = ("name", "dir", "command", "port", "screenshot")
+
+
+def read_config():
+    """(data, items): the whole of projects.json as a dict, and its "projects" list (the same list
+    object, so changing items changes data). No file gives an empty one. A file that can't be read,
+    or isn't laid out as expected, raises ValueError, so the form never writes over it."""
+    if not os.path.exists(CONFIG):
+        data = {"projects": []}
+        return data, data["projects"]
+    try:
+        with open(CONFIG) as f:
+            data = json.load(f)
+    except Exception as e:
+        raise ValueError(f"Couldn't read {tilde(CONFIG)}, so it wasn't changed: {e}")
+    if isinstance(data, list):
+        data = {"projects": data}
+    if not isinstance(data, dict) or not isinstance(data.get("projects"), list):
+        raise ValueError(f'{tilde(CONFIG)} should hold a "projects" list, so it wasn\'t changed.')
+    return data, data["projects"]
+
+
+def entry_hash(entry):
+    """A short fingerprint of one projects.json entry, so a save can tell the file changed under it."""
+    return hashlib.sha1(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def write_config(data):
+    """Write projects.json one project per line, as the README shows it. The old file is kept as
+    projects.json.bak, and the new one is written beside it and swapped in, so it's never half written."""
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    def line(p):
+        text = json.dumps(p, ensure_ascii=False)
+        return f"{{ {text[1:-1]} }}" if isinstance(p, dict) and p else text
+    items = data["projects"]
+    body = "[\n" + ",\n".join(f"    {line(p)}" for p in items) + "\n  ]" if items else "[]"
+    rest = "".join(f"  {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)},\n" for k, v in data.items() if k != "projects")
+    tmp = CONFIG + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(f'{{\n{rest}  "projects": {body}\n}}\n')
+    if os.path.exists(CONFIG):
+        shutil.copy2(CONFIG, CONFIG + ".bak")
+    os.replace(tmp, CONFIG)
+
+
+def tilde(path):
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+def check_form(form):
+    """(values, errors) from the form: values is each field's text, errors a message per bad field."""
+    v = {k: (form.get(k) or [""])[0].strip() for k in FIELDS}
+    errors = {}
+    folder = os.path.expanduser(v["dir"])
+    if not v["dir"]:
+        errors["dir"] = "Enter the project's folder."
+    elif not os.path.isabs(folder):
+        errors["dir"] = "Enter the full path, starting with ~ or /."
+    elif not os.path.isdir(folder):
+        errors["dir"] = f"There's no folder at {v['dir']}."
+    if not v["command"]:
+        errors["command"] = "Enter the command that starts its dev server, like npm run dev."
+    if v["port"]:
+        if not v["port"].isdigit() or not 0 < int(v["port"]) < 65536:
+            errors["port"] = "Enter a port number from 1 to 65535, like 4321, or leave it empty."
+        elif int(v["port"]) == PORT:
+            errors["port"] = f"Port {PORT} is this dashboard's own."
+    if v["screenshot"] and os.path.splitext(v["screenshot"])[1].lower() not in IMAGE_TYPES:
+        errors["screenshot"] = "Use a PNG, JPEG, WebP, GIF or AVIF file, or leave it empty."
+    return v, errors
+
+
+def to_entry(values, old):
+    """The projects.json entry for the form's values: its fields in the README's order, empty ones left
+    out, then any other keys the old entry had, kept as they were."""
+    entry = {}
+    for k in FIELDS:
+        if values[k]:
+            entry[k] = int(values[k]) if k == "port" else values[k]
+    entry.update({k: v for k, v in old.items() if k not in FIELDS})
+    return entry
+
+
+def folder_suggestions():
+    """The folders in ~/Projects, offered as the Folder field is typed."""
+    try:
+        names = sorted(n for n in os.listdir(PROJECTS_DIR)
+                       if not n.startswith(".") and os.path.isdir(os.path.join(PROJECTS_DIR, n)))
+    except OSError:
+        return []
+    return [tilde(os.path.join(PROJECTS_DIR, n)) for n in names]
 
 
 def log_path(slug):
@@ -198,110 +297,307 @@ def stop_project(project):
             pass
 
 
-def project_rows(projects, ports, dirs, query):
+# ---------- Screenshots: each site at the SIZES above, with headless Chrome ----------
+
+shot_errors = {}             # key -> why its last screenshots failed
+shooting = set()             # keys being captured right now, so a double press doesn't run twice
+
+
+def find_chrome():
+    home_apps = [os.path.expanduser("~" + c) for c in CHROMES]
+    found = [c for c in CHROMES + home_apps if os.path.isfile(c)]
+    return found[0] if found else shutil.which("google-chrome") or shutil.which("chromium")
+
+
+def in_projects(folder):
+    return bool(folder) and (folder == PROJECTS_DIR or folder.startswith(PROJECTS_DIR + os.sep))
+
+
+def shot_key(folder):
+    """The screenshots' folder name for a site: its path under ~/Projects (or home), as a slug."""
+    base = PROJECTS_DIR if in_projects(folder) else os.path.expanduser("~")
+    return re.sub(r"[^a-z0-9]+", "-", os.path.relpath(folder, base).lower()).strip("-") or "projects"
+
+
+class Chrome:
+    """Headless Chrome driven over its DevTools pipe: JSON messages, each ending in a NUL byte, that
+    Chrome reads on its fd 3 and writes on its fd 4. A pipe needs no websocket library.
+    The window itself can't be narrower than 500px, so sizes come from device emulation instead."""
+
+    def __init__(self, binary):
+        self.profile = tempfile.mkdtemp(prefix="localhosts-chrome-")
+        to_chrome, self.writer = os.pipe()
+        self.reader, from_chrome = os.pipe()
+        args = [binary, "--headless=new", "--remote-debugging-pipe", f"--user-data-dir={self.profile}",
+                "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--hide-scrollbars",
+                "--mute-audio", "about:blank"]
+        self.proc = subprocess.Popen(["/bin/sh", "-c", f'exec "$0" "$@" 3<&{to_chrome} 4>&{from_chrome}', *args],
+                                     pass_fds=(to_chrome, from_chrome), stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        os.close(to_chrome)
+        os.close(from_chrome)
+        self.buf, self.last_id, self.events = bytearray(), 0, []
+
+    def _message(self, deadline):
+        while (end := self.buf.find(b"\0")) < 0:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            if select.select([self.reader], [], [], left)[0]:
+                chunk = os.read(self.reader, 1 << 20)
+                if not chunk:
+                    raise RuntimeError("Chrome quit unexpectedly")
+                self.buf += chunk
+        msg = json.loads(self.buf[:end])
+        del self.buf[:end + 1]
+        return msg
+
+    def call(self, method, params=None, session=None, timeout=30):
+        self.last_id += 1
+        msg = {"id": self.last_id, "method": method, "params": params or {}}
+        if session:
+            msg["sessionId"] = session
+        data = json.dumps(msg).encode() + b"\0"
+        while data:
+            data = data[os.write(self.writer, data):]
+        deadline = time.monotonic() + timeout
+        while True:
+            reply = self._message(deadline)
+            if reply.get("id") == self.last_id:
+                if "error" in reply:
+                    raise RuntimeError(reply["error"].get("message", "Chrome error"))
+                return reply.get("result", {})
+            self.events.append(reply)
+
+    def wait_for(self, event, timeout):
+        deadline = time.monotonic() + timeout
+        while not any(e.get("method") == event for e in self.events):
+            self.events.append(self._message(deadline))
+
+    def close(self):
+        try:
+            self.call("Browser.close", timeout=3)
+        except Exception:
+            pass
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        for fd in (self.reader, self.writer):
+            os.close(fd)
+        shutil.rmtree(self.profile, ignore_errors=True)
+
+
+def capture(url, key):
+    """Take the SIZES screenshots of url into SHOTS/key/. Returns an error message, or None."""
+    with lock:
+        if key in shooting:
+            return None
+        shooting.add(key)
+    try:
+        binary = find_chrome()
+        if not binary:
+            return "Screenshots need Google Chrome (or Chromium, Edge or Brave) in Applications."
+        folder = os.path.join(SHOTS, key)
+        os.makedirs(folder, exist_ok=True)
+        chrome = Chrome(binary)
+        try:
+            target = chrome.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+            session = chrome.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+            chrome.call("Page.enable", session=session)
+            for name, _, width, height, scale, touch in SIZES:
+                chrome.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height,
+                            "deviceScaleFactor": scale, "mobile": touch}, session)
+                chrome.call("Emulation.setTouchEmulationEnabled", {"enabled": touch}, session)
+                chrome.events.clear()
+                # Load the page fresh at each size, so it starts out laid out for that screen
+                if err := chrome.call("Page.navigate", {"url": url}, session).get("errorText"):
+                    raise RuntimeError(f"Couldn't open {url} ({err})")
+                try:
+                    chrome.wait_for("Page.loadEventFired", 20)
+                    chrome.call("Runtime.evaluate", {"expression": "document.fonts.ready.then(() => 1)",
+                                                     "awaitPromise": True}, session, timeout=10)
+                    chrome.call("Runtime.evaluate", {"expression": "document.head.append(Object.assign("
+                                f"document.createElement('style'), {{textContent: {json.dumps(HIDE_IN_SHOTS)}}}))"},
+                                session)
+                except TimeoutError:
+                    pass                # a page still loading something: take it as it is
+                time.sleep(SETTLE)
+                png = base64.b64decode(chrome.call("Page.captureScreenshot", {"format": "png"}, session)["data"])
+                # Write beside it, then swap in, so the page never shows half a file
+                tmp = os.path.join(folder, f".{name}.png")
+                with open(tmp, "wb") as f:
+                    f.write(png)
+                os.replace(tmp, os.path.join(folder, f"{name}.png"))
+        finally:
+            chrome.close()
+        shot_errors.pop(key, None)
+        return None
+    except Exception as e:
+        shot_errors[key] = str(e) or type(e).__name__
+        return shot_errors[key]
+    finally:
+        with lock:
+            shooting.discard(key)
+
+
+def shots_html(key):
+    """The site's screenshots, smallest first, each a link to the full-size image."""
+    items, newest = [], 0
+    for name, label, width, height, _, _ in SIZES:
+        path = os.path.join(SHOTS, key, f"{name}.png")
+        if os.path.isfile(path):
+            mtime = int(os.path.getmtime(path))
+            newest = max(newest, mtime)
+            items.append(f'<a class="shot" href="/shots/{key}/{name}.png?v={mtime}" target="_blank" rel="noopener">'
+                         f'<img src="/shots/{key}/{name}.png?v={mtime}" width="{width}" height="{height}" alt="" '
+                         f'loading="lazy" decoding="async"><span class="small muted">{label} · {width}</span>'
+                         f'<span class="sr-only"> screenshot (opens in a new tab)</span></a>')
+    out = ""
+    if items:
+        out = (f'<div class="shots">{"".join(items)}</div>'
+               f'<p class="small muted shots-time">Taken {time.strftime("%b %-d, %H:%M", time.localtime(newest))}</p>')
+    if key in shot_errors:
+        out += f'<p class="small muted shots-time">{glyph("×")} Screenshots failed: {html.escape(shot_errors[key])}</p>'
+    return out
+
+
+def open_button(target, name):
+    """Opens the folder in Finder. The answer is 204 No Content, so the page stays as it is."""
+    return (f'<form method="post" action="/open/{target}">'
+            f'<button class="btn-outline btn-outline--tertiary" type="submit" aria-label="Open the folder of {name} in Finder">'
+            f'Open folder</button></form>')
+
+
+def shoot_button(target, name, text="Screenshots"):
+    return (f'<form class="shoot" method="post" action="/shoot/{target}">'
+            f'<button class="btn-outline btn-outline--tertiary" type="submit" aria-label="Take screenshots of {name}">'
+            f'{text}</button></form>')
+
+
+def project_card(project, number, ports, dirs, branch_name):
+    """(card, running): one project's card, and whether it's running."""
     home = os.path.expanduser("~")
-    rows = []
-    for project in projects:
-        slug = project["slug"]
-        live = [p for p in project_ports(project, ports, dirs) if p != PORT]
-        proc = started.get(slug)
-        alive = proc is not None and proc.poll() is None
-        if live:
-            state = f'{glyph("●")} Running on ' + ", ".join(f"localhost:{p}" for p in live)
-        elif alive:
-            state = f'{glyph("◐")} Starting. Press Refresh in a moment.'
-        elif proc is not None:
-            state = f'{glyph("×")} Stopped with exit code {proc.returncode}. See the log.'
-        elif not os.path.isdir(project["dir"]):
-            state = f'{glyph("×")} Folder not found'
-        else:
-            state = f'{glyph("●")} Stopped'
-        name = html.escape(project["name"])
-        title = (f'<a href="http://localhost:{live[0]}" target="_blank" rel="noopener">{name}'
-                 f'<span class="sr-only"> (opens in a new tab)</span></a>' if live else name)
-        shot, shot_html = project["screenshot"], ""
-        if shot and os.path.isfile(shot):
-            # The file's time in the address, so a new screenshot shows up without a stale cached copy
-            shot_html = (f'<img class="project-shot" src="/screenshot/{slug}?v={int(os.path.getmtime(shot))}" '
-                         f'alt="" loading="lazy" decoding="async">')
-        details = "<br>".join([f'<code>{html.escape(project["command"])}</code>',
-                               html.escape(project["dir"].replace(home, "~"))]
-                              + ([f'{glyph("×")} Screenshot not found: {html.escape(shot.replace(home, "~"))}']
-                                 if shot and not shot_html else []))
-        action = "stop" if live or alive else "start"
-        button = (f'<form method="post" action="/{action}/{slug}{query}">'
-                  f'<button class="btn-outline btn-outline--tertiary" type="submit" aria-label="{action.title()} {name}">'
-                  f'{glyph("■" if action == "stop" else "▶")} {action.title()}</button></form>')
-        log = (f'<a class="btn-outline btn-outline--tertiary" href="/log/{slug}" target="_blank" rel="noopener" aria-label="Log for {name} (opens in a new tab)">'
-               f'Log<span class="ext-arrow" aria-hidden="true">↗</span></a>' if os.path.exists(log_path(slug)) else "")
-        # The kit's card: a 2px rule, the number beside the title, then the summary and the buttons
-        rows.append(f"""<li class="card project">
-  <span class="label num muted">{len(rows) + 1:02d}</span>
+    slug = project["slug"]
+    live = [p for p in project_ports(project, ports, dirs) if p != PORT]
+    proc = started.get(slug)
+    alive = proc is not None and proc.poll() is None
+    if live:
+        state = f'{glyph("●")} Running on ' + ", ".join(f"localhost:{p}" for p in live)
+    elif alive:
+        state = f'{glyph("◐")} Starting…'
+    elif proc is not None:
+        state = f'{glyph("×")} Stopped with exit code {proc.returncode}. See the log.'
+    elif not os.path.isdir(project["dir"]):
+        state = f'{glyph("×")} Folder not found'
+    else:
+        state = f'{glyph("●")} Stopped'
+    name = html.escape(project["name"])
+    title = (f'<a href="http://localhost:{live[0]}" target="_blank" rel="noopener">{name}'
+             f'<span class="sr-only"> (opens in a new tab)</span></a>' if live else name)
+    shot, shot_html = project["screenshot"], ""
+    taken = shots_html(shot_key(project["dir"]))
+    if taken.startswith("<div"):
+        shot = None             # screenshots taken here replace the projects.json one
+    elif shot and os.path.isfile(shot):
+        # The file's time in the address, so a new screenshot shows up without a stale cached copy
+        shot_html = (f'<img class="project-shot" src="/screenshot/{slug}?v={int(os.path.getmtime(shot))}" '
+                     f'alt="" loading="lazy" decoding="async">')
+    b = branch_name
+    details = "<br>".join([f'<code>{html.escape(project["command"])}</code>',
+                           html.escape(project["dir"].replace(home, "~"))]
+                          + ([html.escape(f"on {b}")] if b else [])
+                          + ([f'Port {project["port"]}'] if project["port"] and not live else [])
+                          + ([f'{glyph("×")} Screenshot not found: {html.escape(shot.replace(home, "~"))}']
+                             if shot and not shot_html else []))
+    if taken:
+        shot_html += f'<div class="project-shots">{taken}</div>'
+    action = "stop" if live or alive else "start"
+    button = (f'<form class="toggle" method="post" action="/{action}/{slug}" data-action="{action}">'
+              f'<button class="btn-outline btn-outline--tertiary" type="submit" aria-label="{action.title()} {name}">'
+              f'{glyph("■" if action == "stop" else "▶")} {action.title()}</button></form>')
+    log = (f'<a class="btn-outline btn-outline--tertiary" href="/log/{slug}" target="_blank" rel="noopener" aria-label="Log for {name} (opens in a new tab)">'
+           f'Log<span class="ext-arrow" aria-hidden="true">↗</span></a>' if os.path.exists(log_path(slug)) else "")
+    # The kit's card: a 2px rule, the number beside the title, then the summary and the buttons
+    shoot = shoot_button(f"project/{slug}", name) if live else ""
+    if os.path.isdir(project["dir"]):
+        log = open_button(f"project/{slug}", name) + log
+    log += (f'<a class="btn-outline btn-outline--tertiary" href="/edit?project={slug}" aria-label="Edit {name}">'
+            f'Edit</a>')
+    card = f"""<li class="card project" id="project-{slug}">
+  <span class="label num muted">{number:02d}</span>
   <h3 class="card-title">{title}</h3>
   <p class="card-summary project-state" data-state="{"on" if live else "busy" if alive else "off"}">{state}</p>
   <p class="card-summary project-details">{details}</p>
   {shot_html}
-  <div class="project-actions">{button}{log}</div>
-</li>""")
-    return rows
+  <div class="project-actions">{button}{shoot}{log}</div>
+</li>"""
+    return card, bool(live)
 
 
-def page(show_all):
+def project_rows(projects, ports, dirs, branches):
+    """(cards, running): a card per project, and how many are running."""
+    cards = [project_card(p, n, ports, dirs, branches.get(p["dir"], "")) for n, p in enumerate(projects, 1)]
+    return [c for c, _ in cards], sum(live for _, live in cards)
+
+
+def card_json(slug):
+    """One project's card and state, with the dashboard's running count, for the page's script to
+    swap in after Start, Stop or Screenshots, without reloading the page. None for an unknown project."""
+    projects = load_projects()[0] or []
+    found = next(((n, p) for n, p in enumerate(projects, 1) if p["slug"] == slug), None)
+    if not found:
+        return None
+    ports, dirs = scan()
+    number, project = found
+    card, _ = project_card(project, number, ports, dirs, branch(project["dir"]))
+    state = re.search(r'data-state="(\w+)"', card).group(1)
+    running = sum(bool([x for x in project_ports(p, ports, dirs) if x != PORT]) for p in projects)
+    return {"html": card, "state": state, "running": running, "total": len(projects)}
+
+
+def scan():
+    """(ports, dirs): what's listening, and each listener's folder."""
     ports = listening()
-    dirs = cwds(sorted({p for p, _ in ports.values()}))
-    home = os.path.expanduser("~")
-    query = "?all=1" if show_all else ""
-    candidates = [p for p in sorted(ports) if p != PORT
-                  and (show_all or DEV_COMMANDS.match(ports[p][1] or ""))]
-    with ThreadPoolExecutor(16) as pool:
-        results = dict(zip(candidates, pool.map(probe, candidates)))
-        folders = sorted({dirs.get(ports[p][0], "") for p in candidates})
-        branches = dict(zip(folders, pool.map(branch, folders)))
-    rows = []
-    for port in candidates:
-        pid, cmd = ports[port]
-        ok, title = results[port]
-        if not ok and not show_all:
-            continue
-        folder = dirs.get(pid, "")
-        name = "/".join(folder.rstrip("/").split("/")[-2:]) if folder not in ("", "/") else cmd
-        b = branches.get(folder, "")
-        meta = "<br>".join(html.escape(x) for x in ("" if ok else "No page", f"localhost:{port}",
-                                       f"on {b}" if b else "", cmd,
-                                       folder.replace(home, "~")) if x)
-        rows.append(f"""<li class="row server">
-  <span class="num small muted server-num">{num_mark(len(rows) + 1)}</span>
-  <span class="server-body">
-    <a class="title server-link" href="http://localhost:{port}" target="_blank" rel="noopener">{html.escape(title or name)}<span class="sr-only"> (opens in a new tab)</span></a>
-    <span class="row-meta muted server-meta">{meta}</span>
-  </span>
-  <span class="server-end">
-    <a class="row-arrow" href="http://localhost:{port}" target="_blank" rel="noopener" tabindex="-1" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M3 10h13M11 5l5 5-5 5" /></svg></a>
-  </span>
-</li>""")
-    count = f"{len(rows)} running" if rows else "Nothing running"
+    return ports, cwds(sorted({p for p, _ in ports.values()}))
 
-    projects, problems = load_projects()
-    projects_section = ""
-    if projects is not None:
-        prows = project_rows(projects, ports, dirs, query)
-        notes = "".join(f'<p class="row-meta muted project-problem">{glyph("×")} {html.escape(m)}</p>' for m in problems)
-        projects_section = f"""
-  <section class="rule-thick servers projects" aria-labelledby="projects">
-    <div class="servers-head">
-      {f'<p class="num small muted servers-range">01–{len(prows):02d}</p>' if prows else ""}
-      <h2 class="h2" id="projects">Projects</h2>
-    </div>
-    {notes}
-    <ul class="card-grid">{"".join(prows)}</ul>
-  </section>"""
 
+def shoot_targets():
+    """(key, url) for every site to screenshot with Screenshot all: the running projects from
+    projects.json. One per folder, its lowest port."""
+    ports, dirs = scan()
+    targets = {}
+    for project in load_projects()[0] or []:
+        live = [p for p in project_ports(project, ports, dirs) if p != PORT]
+        if live:
+            targets.setdefault(shot_key(project["dir"]), f"http://localhost:{live[0]}/")
+    return targets
+
+
+def shoot_all():
+    """Screenshot every target, three sites at a time. Returns {key: error or None}."""
+    targets = shoot_targets()
+    with ThreadPoolExecutor(3) as pool:
+        return dict(zip(targets, pool.map(lambda k: capture(targets[k], k), targets)))
+
+
+GITHUB_ICON = ('<svg class="github-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>')
+
+
+def shell(title, tab, body, form_tab="Add project"):
+    """The page around each tab: title, the two tabs (Dashboard, and the form), the tab's body, footer.
+    The tabs are links, one page each, so each works without script and has its own address."""
+    current = ' aria-current="page"'
+    tabs = "".join(
+        f'<a class="panel-tab" href="{href}"{current if i == tab else ""}>'
+        f'<span class="panel-tab-num">{i + 1:02d}</span> {label}</a>'
+        for i, (href, label) in enumerate([("/", "Dashboard"), ("/edit", form_tab)]))
     return f"""<!doctype html>
 <html lang="en" data-theme="dark" data-accent="azure">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Local servers</title>
+<title>{html.escape(title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preload" href="/swiss/fonts/OverusedGrotesk-VF.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/swiss/kit/theme.css">
@@ -311,33 +607,131 @@ def page(show_all):
 <a class="skip-link" href="#main">Skip to main content</a>
 <main id="main" tabindex="-1" class="page">
   <header class="page-title"><h1 class="page-title-text">Local servers on {html.escape(getpass.getuser())}</h1></header>
-  <section class="rule-thick servers" aria-labelledby="servers">
-    <div class="servers-head">
-      <a class="btn-outline btn-outline--tertiary refresh" href="/{query}">{glyph("↻")} Refresh</a>
-      {f'<p class="num small muted servers-range">01–{len(rows):02d}</p>' if rows else ""}
-      <h2 class="h2" id="servers">{count}</h2>
-    </div>
-    <ul class="servers-list">{"".join(rows)}</ul>
-  </section>{projects_section}
+  <nav class="panel-tabs page-tabs" aria-label="Sections">{tabs}</nav>
+{body}
 </main>
 <footer class="page">
   <div class="site-footer">
-    <p class="site-footer-text byline">By Danny Englander · <a class="link github-link" href="https://github.com/danny-englander/localhost-dashboard"><svg class="github-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>Source on GitHub</a></p>
+    <p class="site-footer-text byline">By Danny Englander · <a class="link github-link" href="https://github.com/danny-englander/localhost-dashboard">{GITHUB_ICON}Source on GitHub</a></p>
   </div>
 </footer>
+<script src="/dashboard.js" defer></script>
 </body>
 </html>"""
 
 
+def dashboard():
+    ports, dirs = scan()
+    projects, problems = load_projects()
+    projects = projects or []
+    with ThreadPoolExecutor(16) as pool:
+        folders = sorted({p["dir"] for p in projects})
+        branches = dict(zip(folders, pool.map(branch, folders)))
+    rows, running = project_rows(projects, ports, dirs, branches)
+    notes = "".join(f'<p class="row-meta muted project-problem">{glyph("×")} {html.escape(m)}</p>' for m in problems)
+    if rows:
+        count = f"{running} of {len(rows)} running"
+        listing = f'<ul class="card-grid">{"".join(rows)}</ul>'
+    else:
+        count = "No projects yet"
+        listing = (f'<p class="lead empty">Add the dev servers you work on, and start, stop and screenshot '
+                   f'them from here. <a class="link" href="/edit">Add your first project</a>.</p>')
+    shoot_all_button = shoot_button("all", "every running project", "Screenshot all")
+    if not running:
+        shoot_all_button = shoot_all_button.replace('<form class="shoot"', '<form class="shoot" hidden', 1)
+    body = f"""  <section class="rule-thick servers projects" aria-labelledby="projects">
+    <div class="servers-head">
+      <div class="head-actions">
+        <a class="btn-outline btn-outline--tertiary refresh" href="/">{glyph("↻")} Refresh</a>
+        {shoot_all_button}
+        <a class="btn-outline btn-outline--tertiary refresh" href="/edit">+ Add project</a>
+      </div>
+      {f'<p class="num small muted servers-range">01–{len(rows):02d}</p>' if rows else ""}
+      <h2 class="h2" id="projects">{count}</h2>
+    </div>
+    {notes}
+    {listing}
+    <p class="sr-only" id="live-status" aria-live="polite"></p>
+  </section>"""
+    return shell("Local servers", 0, body)
+
+
+def form_field(key, label, value, error, hint, required=False, attrs=""):
+    """One of the kit's underline fields, with its hint, and its error when the last save had one."""
+    described = " ".join(x for x in (f"{key}-hint" if hint else "", f"{key}-error" if error else "") if x)
+    return f"""      <div class="form-row">
+        <label class="field-label" for="field-{key}">{label}</label>
+        <input class="field" id="field-{key}" name="{key}" type="text" value="{html.escape(value)}"{" required" if required else ""}{' aria-invalid="true"' if error else ""}{f' aria-describedby="{described}"' if described else ""} {attrs}>
+        {f'<p class="small muted field-hint" id="{key}-hint">{hint}</p>' if hint else ""}
+        {f'<p class="small field-error" id="{key}-error">{glyph("×")} {html.escape(error)}</p>' if error else ""}
+      </div>"""
+
+
+def form_page(values=None, errors=None, index="", ident="", problem=""):
+    """The Add project tab, or Edit when index names a project. values and errors come back from a
+    save that didn't pass, so nothing typed is lost."""
+    values, errors = values or {k: "" for k in FIELDS}, errors or {}
+    editing = index != ""
+    title = f"Edit {values['name'] or os.path.basename(values['dir'].rstrip('/')) or 'project'}" if editing else "Add a project"
+    alert = ""
+    if problem or errors:
+        text = problem or ("Fix the field below, then save again." if len(errors) == 1 else "Fix the fields below, then save again.")
+        alert = f'<p class="form-alert" role="alert">{glyph("×")} {html.escape(text)}</p>'
+    suggestions = "".join(f'<option value="{html.escape(f)}"></option>' for f in folder_suggestions())
+    nocheck = 'autocomplete="off" autocapitalize="off" spellcheck="false"'
+    fields = "\n".join([
+        form_field("name", "Name", values["name"], errors.get("name"),
+                   "What the dashboard calls it. Leave it empty to use the folder's name.", attrs='autocomplete="off"'),
+        form_field("dir", "Folder", values["dir"], errors.get("dir"),
+                   "The project's folder, where you'd run the command in a terminal. Starts with ~ or /.",
+                   True, f'list="folders" placeholder="~/Projects/my-site" {nocheck}'),
+        form_field("command", "Command", values["command"], errors.get("command"),
+                   "What starts its dev server. It runs in your login shell, after <code>nvm use</code> when the folder has an <code>.nvmrc</code>.",
+                   True, f'placeholder="npm run dev" {nocheck}'),
+        form_field("port", "Port", values["port"], errors.get("port"),
+                   "Optional but best given. With it, the project counts as running when that port is in use, and Stop ends what's using it.",
+                   attrs='inputmode="numeric" placeholder="4321" autocomplete="off"'),
+        form_field("screenshot", "Screenshot image", values["screenshot"], errors.get("screenshot"),
+                   f"Optional. An image for the card until you take screenshots, relative to {html.escape(tilde(os.path.dirname(CONFIG)))} or a full path.",
+                   attrs=f'placeholder="screenshots/my-site.png" {nocheck}'),
+    ])
+    hidden = (f'<input type="hidden" name="index" value="{html.escape(str(index))}">'
+              f'<input type="hidden" name="hash" value="{html.escape(ident)}">') if editing else ""
+    delete = ""
+    if editing:
+        delete = f"""
+    <form class="delete-form" method="post" action="/delete" data-confirm="Delete {html.escape(values['name'] or 'this project')} from projects.json? Its folder, log and screenshots stay.">
+      {hidden}
+      <button class="btn-outline btn-outline--tertiary" type="submit">{glyph("×")} Delete project</button>
+    </form>"""
+    body = f"""  <section class="rule-thick servers project-form-section" aria-labelledby="form-title">
+    <div class="form-head">
+      <h2 class="h2" id="form-title">{html.escape(title)}</h2>
+      <p class="muted form-intro">Saved to <code>{html.escape(tilde(CONFIG))}</code>. The old file is kept beside it as <code>projects.json.bak</code>.</p>
+    </div>
+    {alert}
+    <form class="project-form" method="post" action="/save" novalidate>
+      {hidden}
+{fields}
+      <datalist id="folders">{suggestions}</datalist>
+      <div class="btn-group form-actions">
+        <button class="btn" type="submit">{"Save changes" if editing else "Add project"}</button>
+        <a class="btn-outline btn-outline--tertiary" href="/">Cancel</a>
+      </div>
+    </form>{delete}
+  </section>"""
+    return shell(f"{title} · Local servers", 1, body, "Edit project" if editing else "Add project")
+
+
 STATIC = os.path.dirname(os.path.abspath(__file__))
-TYPES = {".css": "text/css; charset=utf-8", ".woff2": "font/woff2", ".svg": "image/svg+xml",
+TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".woff2": "font/woff2", ".svg": "image/svg+xml",
          ".txt": "text/plain; charset=utf-8"}
 
 
 def static_file(path):
-    """Serve site.css, favicon.svg and the kit files under swiss/, nothing else."""
+    """Serve site.css, dashboard.js, favicon.svg and the kit files under swiss/, nothing else."""
     full = os.path.realpath(os.path.join(STATIC, path.lstrip("/")))
-    allowed = full in (os.path.join(STATIC, "site.css"), os.path.join(STATIC, "favicon.svg")) \
+    allowed = full in (os.path.join(STATIC, n) for n in ("site.css", "dashboard.js", "favicon.svg")) \
         or full.startswith(os.path.join(STATIC, "swiss") + os.sep)
     if not allowed or not os.path.isfile(full):
         return None
@@ -393,12 +787,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         url = urlparse(self.path)
         if url.path == "/":
-            return self.send(200, "text/html; charset=utf-8", page("all" in parse_qs(url.query)).encode())
+            return self.html(dashboard())
+        if m := re.fullmatch(r"/card/([a-z0-9-]+)", url.path):
+            found = card_json(m.group(1))
+            if not found:
+                return self.send_error(404)
+            return self.send(200, "application/json", json.dumps(found).encode())
+        if url.path == "/edit":
+            return self.edit_form(parse_qs(url.query).get("project", [""])[0])
         if url.path.startswith("/log/"):
             text = log_tail(url.path[5:])
             if text is None:
                 return self.send_error(404)
             return self.send(200, "text/plain; charset=utf-8", text.encode())
+        if m := re.fullmatch(r"/shots/([a-z0-9-]+)/([a-z]+)\.png", url.path):
+            path = os.path.join(SHOTS, m.group(1), m.group(2) + ".png")
+            if m.group(2) not in [s[0] for s in SIZES] or not os.path.isfile(path):
+                return self.send_error(404)
+            with open(path, "rb") as f:
+                return self.send(200, "image/png", f.read())
         if url.path.startswith("/screenshot/"):
             found = screenshot(url.path[12:])
             if not found:
@@ -409,14 +816,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         self.send(200, *found)
 
+    def html(self, text):
+        self.send(200, "text/html; charset=utf-8", text.encode())
+
     def do_POST(self):
-        """Start and stop, from the page's own buttons only: the browser's Origin header has to be
-        this dashboard, so another site you visit can't press them for you."""
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        """The page's buttons and form, from the page itself only: the browser's Origin header has to
+        be this dashboard, so another site you visit can't press them, or save a project, for you."""
+        size = int(self.headers.get("Content-Length") or 0)
+        if size > 65536:
+            return self.send_error(413)
+        form = parse_qs(self.rfile.read(size).decode("utf-8", "replace"), keep_blank_values=True)
         origin = self.headers.get("Origin")
         if not self.own_host() or origin not in (f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}"):
             return self.send_error(403)
         url = urlparse(self.path)
+        if url.path == "/save":
+            return self.save(form)
+        if url.path == "/delete":
+            return self.delete(form)
+        if m := re.fullmatch(r"/open/project/([a-z0-9-]+)", url.path):
+            return self.open_folder(m.group(1))
+        if url.path.startswith("/shoot/"):
+            return self.shoot(url.path[7:])
         m = re.fullmatch(r"/(start|stop)/([a-z0-9-]+)", url.path)
         projects, _ = load_projects()
         project = next((p for p in projects or [] if m and p["slug"] == m.group(2)), None)
@@ -426,11 +847,115 @@ class Handler(BaseHTTPRequestHandler):
             (start_project if m.group(1) == "start" else stop_project)(project)
         except FileNotFoundError:
             pass                    # the page shows "Folder not found"
-        self.send(303, location="/" + ("?all=1" if "all" in parse_qs(url.query) else ""))
+        self.done(f"/#project-{project['slug']}")
+
+    def done(self, location):
+        """After a button: back to the page, or for the page's own script (which then fetches the
+        card) just "done", so the page stays where it is."""
+        if self.headers.get("X-Localhosts-Fetch"):
+            return self.send(204)
+        self.send(303, location=location)
+
+    def edit_form(self, slug):
+        """The form tab: empty to add a project, or filled in from projects.json to edit one."""
+        if not slug:
+            return self.html(form_page())
+        project = next((p for p in load_projects()[0] or [] if p["slug"] == slug), None)
+        try:
+            items = read_config()[1]
+        except ValueError as e:
+            return self.html(form_page(problem=str(e)))
+        if not project or project["index"] >= len(items):
+            return self.send(303, location="/edit")
+        entry = items[project["index"]]
+        values = {k: "" if entry.get(k) is None else str(entry.get(k)) for k in FIELDS}
+        self.html(form_page(values, index=str(project["index"]), ident=entry_hash(entry)))
+
+    def find_entry(self, form, items):
+        """The index of the projects.json entry the form was opened on, or an error message when the
+        file changed since (edited by hand, or in another tab), so a save never lands on the wrong one."""
+        index, ident = (form.get("index") or [""])[0], (form.get("hash") or [""])[0]
+        if not index.isdigit() or int(index) >= len(items) or entry_hash(items[int(index)]) != ident:
+            return None, "projects.json changed since this form was opened, so nothing was saved. Go back to the Dashboard and open the project again."
+        return int(index), None
+
+    def save(self, form):
+        """Add a project to projects.json, or change one. A form with mistakes comes back with them marked."""
+        values, errors = check_form(form)
+        editing = bool((form.get("index") or [""])[0])
+        index, problem = None, ""
+        with config_lock:
+            try:
+                data, items = read_config()
+                if editing:
+                    index, problem = self.find_entry(form, items)
+                if not errors and not problem:
+                    if editing:
+                        items[index] = to_entry(values, items[index])
+                    else:
+                        items.append(to_entry(values, {}))
+                        index = len(items) - 1
+                    write_config(data)
+            except (ValueError, OSError) as e:
+                problem = str(e)
+        if errors or problem:
+            return self.html(form_page(values, errors, (form.get("index") or [""])[0],
+                                       (form.get("hash") or [""])[0], problem))
+        project = next((p for p in load_projects()[0] or [] if p["index"] == index), None)
+        self.send(303, location=f"/#project-{project['slug']}" if project else "/")
+
+    def delete(self, form):
+        with config_lock:
+            try:
+                data, items = read_config()
+                index, problem = self.find_entry(form, items)
+                if not problem:
+                    del items[index]
+                    write_config(data)
+            except (ValueError, OSError) as e:
+                problem = str(e)
+        if problem:
+            return self.html(form_page(problem=problem))
+        self.send(303, location="/")
+
+    def open_folder(self, slug):
+        """Open a project's folder in Finder."""
+        project = next((p for p in load_projects()[0] or [] if p["slug"] == slug), None)
+        folder = project and project["dir"]
+        if not folder or folder == "/" or not os.path.isdir(folder):
+            return self.send_error(404)
+        subprocess.run(["/usr/bin/open", folder])
+        self.send(204)
+
+    def shoot(self, what):
+        """Screenshots of one running project (project/slug), or all of them. Back to the page once
+        they're taken, at the project's card."""
+        if what == "all":
+            shoot_all()
+            return self.send(303, location="/")
+        kind, _, ident = what.partition("/")
+        ports, dirs = scan()
+        url = key = None
+        if kind == "project":
+            project = next((p for p in load_projects()[0] or [] if p["slug"] == ident), None)
+            live = [p for p in project_ports(project, ports, dirs) if p != PORT] if project else []
+            if live:
+                url, key = f"http://localhost:{live[0]}/", shot_key(project["dir"])
+        if not url:
+            return self.send_error(404)
+        capture(url, key)
+        self.done(f"/#project-{ident}")
 
     def log_message(self, *a): pass
 
 
 if __name__ == "__main__":
-    print(f"Listing local servers at http://localhost:{PORT}", flush=True)
+    if "--screenshots" in sys.argv[1:]:
+        results = shoot_all()
+        for key, err in results.items():
+            print(f"{'×' if err else '✓'} {key}: {err or os.path.join(SHOTS, key).replace(os.path.expanduser('~'), '~')}")
+        if not results:
+            print("No running projects in projects.json.")
+        sys.exit(1 if any(results.values()) else 0)
+    print(f"Local servers dashboard at http://localhost:{PORT}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
