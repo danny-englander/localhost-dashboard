@@ -2,6 +2,8 @@
 
 A tiny dark-mode dashboard for the local dev servers you work on, on a Mac. List your projects once, then start, stop, open, screenshot and read the log of each from one page.
 
+Its design is [Swiss Minimal](https://www.swissminimal.ch), one of the [Agentic Design Kits](https://www.agenticdesignkits.com) ([source on GitHub](https://github.com/danny-englander/agentic-design-kits)), in dark mode with the azure accent (see "Styling").
+
 Run `python3 localhosts.py`, then open **http://localhost:9999**. On a Mac it can also start itself at login: see "Starting it at login".
 
 ![The Dashboard tab: Refresh, Screenshot all and Add project above "8 of 8 running", then a grid of project cards, each with its name, a widescreen screenshot of the site, its status, command, folder and git branch, Stop, Open folder, Log and Edit buttons, and a closed Screenshots accordion saying when they were taken](home.png)
