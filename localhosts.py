@@ -565,6 +565,11 @@ def project_card(project, number, ports, dirs, branch_name):
     return card, bool(live)
 
 
+def by_name(projects):
+    """Projects in alphabetical order, as the dashboard lists them. projects.json keeps its own order."""
+    return sorted(projects, key=lambda p: p["name"].casefold())
+
+
 def project_rows(projects, ports, dirs, branches):
     """(cards, running): a card per project, and how many are running."""
     cards = [project_card(p, n, ports, dirs, branches.get(p["dir"], "")) for n, p in enumerate(projects, 1)]
@@ -574,7 +579,7 @@ def project_rows(projects, ports, dirs, branches):
 def card_json(slug):
     """One project's card and state, with the dashboard's running count, for the page's script to
     swap in after Start, Stop or Screenshots, without reloading the page. None for an unknown project."""
-    projects = load_projects()[0] or []
+    projects = by_name(load_projects()[0] or [])
     found = next(((n, p) for n, p in enumerate(projects, 1) if p["slug"] == slug), None)
     if not found:
         return None
@@ -653,7 +658,7 @@ def shell(title, tab, body, form_tab="Add project"):
 def dashboard():
     ports, dirs = scan()
     projects, problems = load_projects()
-    projects = projects or []
+    projects = by_name(projects or [])
     with ThreadPoolExecutor(16) as pool:
         folders = sorted({p["dir"] for p in projects})
         branches = dict(zip(folders, pool.map(branch, folders)))
