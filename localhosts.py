@@ -689,8 +689,10 @@ def form_page(values=None, errors=None, index="", ident="", problem=""):
                    "What starts its dev server. It runs in your login shell, after <code>nvm use</code> when the folder has an <code>.nvmrc</code>.",
                    True, f'placeholder="npm run dev" {nocheck}'),
         form_field("port", "Port", values["port"], errors.get("port"),
-                   "Optional but best given. With it, the project counts as running when that port is in use, and Stop ends what's using it.",
-                   attrs='inputmode="numeric" placeholder="4321" autocomplete="off"'),
+                   "Optional. Leave it empty when the dev server picks its own port, as Astro, Vite and Next.js do: "
+                   "the dashboard finds it by the folder the server runs in. Fill it in only when the server always uses one "
+                   "port and runs from another folder, or isn't a common dev tool like Node or Python.",
+                   attrs='inputmode="numeric" autocomplete="off"'),
         form_field("screenshot", "Screenshot image", values["screenshot"], errors.get("screenshot"),
                    f"Optional. An image for the card until you take screenshots, relative to {html.escape(tilde(os.path.dirname(CONFIG)))} or a full path.",
                    attrs=f'placeholder="screenshots/my-site.png" {nocheck}'),
