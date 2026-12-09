@@ -54,8 +54,11 @@ function swapIn(card, data, refocus) {
   if (refocus) fresh.querySelector(refocus)?.focus();
   const count = document.getElementById("projects");
   if (count) count.textContent = `${data.running} of ${data.total} running`;
-  const all = document.querySelector(".head-actions form.shoot");
-  if (all) all.hidden = data.running === 0;
+  // Screenshot all shows while something is running; Start all, while something isn't
+  const shootAll = document.querySelector(".head-actions form.shoot");
+  if (shootAll) shootAll.hidden = data.running === 0;
+  const startAll = document.querySelector(".head-actions form.start-all");
+  if (startAll && !startAll.dataset.sent) startAll.hidden = data.running === data.total;
   live.textContent = `${cardName(fresh)}: ${fresh.querySelector(".project-state").textContent.trim()}`;
   return fresh;
 }
@@ -72,11 +75,45 @@ async function settle(card, kind, refocus) {
   return swapIn(document.getElementById(card.id) || card, data, refocus);
 }
 
+// Press a card's Start, Stop or Screenshots button in place: spinner, request, then follow the card
+async function run(card, form) {
+  if (card.getAttribute("aria-busy") === "true") return;
+  const kind = form.matches(".shoot") ? "shoot" : form.dataset.action;
+  const hadFocus = card.contains(document.activeElement);
+  showBusy(card, form, kind);
+  const r = await fetch(form.action, { method: "POST", headers: { "X-Localhosts-Fetch": "1" } });
+  if (!r.ok) throw new Error(`${kind} ${r.status}`);
+  await settle(card, kind, hadFocus ? (kind === "shoot" ? "form.shoot button" : "form.toggle button") : null);
+}
+
+// Start all: press Start on every stopped card at once, so each shows its own spinner
+async function startAll(form) {
+  if (form.dataset.sent) return;
+  form.dataset.sent = "1";
+  const button = form.querySelector("button");
+  const label = button.innerHTML;
+  button.setAttribute("aria-disabled", "true");
+  button.innerHTML = spinner("Starting all…");
+  const starts = [...document.querySelectorAll('.project form.toggle[data-action="start"]')]
+    .map((f) => run(f.closest(".project"), f));
+  live.textContent = `Starting ${starts.length} project${starts.length === 1 ? "" : "s"}`;
+  await Promise.allSettled(starts);
+  delete form.dataset.sent;
+  button.removeAttribute("aria-disabled");
+  button.innerHTML = label;
+  const count = document.getElementById("projects")?.textContent.match(/(\d+) of (\d+)/);
+  form.hidden = Boolean(count && count[1] === count[2]);
+}
+
 document.addEventListener("submit", async (e) => {
   const form = e.target;
   if (form.matches("form[data-confirm]")) {
     if (!confirm(form.dataset.confirm)) e.preventDefault();
     return;
+  }
+  if (form.matches(".start-all")) {
+    e.preventDefault();
+    return startAll(form).catch(() => location.reload());
   }
   const card = form.closest(".project");
   if (!card) {
@@ -90,14 +127,8 @@ document.addEventListener("submit", async (e) => {
   }
   if (!form.matches(".toggle, .shoot")) return;     // Open folder: the server answers 204 already
   e.preventDefault();
-  if (card.getAttribute("aria-busy") === "true") return;
-  const kind = form.matches(".shoot") ? "shoot" : form.dataset.action;
-  const hadFocus = card.contains(document.activeElement);
-  showBusy(card, form, kind);
   try {
-    const r = await fetch(form.action, { method: "POST", headers: { "X-Localhosts-Fetch": "1" } });
-    if (!r.ok) throw new Error(`${kind} ${r.status}`);
-    await settle(card, kind, hadFocus ? (kind === "shoot" ? "form.shoot button" : "form.toggle button") : null);
+    await run(card, form);
   } catch {
     location.reload();                               // show whatever the server has now
   }

@@ -114,3 +114,9 @@ a.project-hero:hover img { border-color: currentColor; }
 .shots-actions .btn-outline { gap: 0.5rem; }
 .shots-acc .page-acc-body { animation: acc-in 450ms var(--ease-out); }
 @media (prefers-reduced-motion: reduce) { .shots-acc .page-acc-body { animation: none; } }
+.shots-mode { margin: 0 0 0.5rem 0; }
+.shots-acc .shots + .shots-mode { margin-top: 1.5rem; }
+
+/* Header buttons: a glyph or a drawn icon (folder, camera) before the label */
+.head-actions .btn-outline { gap: 0.5rem; }
+.btn-icon { display: block; flex: none; width: 1.15em; height: 0.95em; overflow: visible; }

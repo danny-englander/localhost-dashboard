@@ -6,7 +6,7 @@ Its design is [Swiss Minimal](https://www.swissminimal.ch), one of the [Agentic 
 
 Run `python3 localhosts.py`, then open **http://localhost:9999**. On a Mac it can also start itself at login: see "Starting it at login".
 
-![The Dashboard tab: Refresh, Screenshot all and Add project above "8 of 8 running", then a grid of project cards, each with its name, a widescreen screenshot of the site, its status, command, folder and git branch, Stop, Open folder, Log and Edit buttons, and a closed Screenshots accordion saying when they were taken](home.png)
+![The Dashboard tab: Refresh, Screenshot all, Add project and Screenshots above "8 of 8 running", then a grid of project cards, each with its name, a widescreen screenshot of the site, its status, command, folder and git branch, Stop, Open folder, Log and Edit buttons, and a closed Screenshots accordion saying when they were taken](home.png)
 
 ## Two tabs
 
@@ -17,14 +17,16 @@ The page has two tabs, the kit's numbered tabs: **01 Dashboard** and **02 Add pr
 A card for each project in your `projects.json`, and nothing else, in alphabetical order by name. The file keeps its own order; only the page sorts it. Above the cards:
 
 - **↻ Refresh** checks again what's running (so does reloading the page).
-- **Screenshot all** takes screenshots of every running project. It's hidden while none is running.
+- **▶ Start all** starts every stopped project at once, each card with its own spinner. It's hidden while every project is running.
+- **Screenshot all**, with a camera icon, takes screenshots of every running project. It's hidden while none is running.
 - **+ Add project** opens the form.
+- **Screenshots**, with a folder icon, opens the screenshots folder, `~/.config/localhosts/screenshots/`, in Finder.
 - The heading counts what's running: "3 of 8 running".
 
 Each card, top to bottom:
 
 - **The project's name**, a link to its site while it's running.
-- **Its widescreen screenshot**, full width, linking to the full-size image. Without screenshots taken here, the `screenshot` image from `projects.json` goes there instead (see "Screenshots").
+- **Its widescreen screenshot**, full width, the dark one when the site has a dark mode, linking to the full-size image. Without screenshots taken here, the `screenshot` image from `projects.json` goes there instead (see "Screenshots").
 - **Its status**: ● Running on localhost:4321 (in the accent color), ◐ Starting…, ● Stopped (in vermilion), × Stopped with an exit code (see the log), or × Folder not found.
 - **Its command, folder, git branch** ("on main") and, while it's stopped, its port when it has one.
 - **Buttons**: **▶ Start** or **■ Stop**, **Open folder** (in Finder), **Log ↗** (once there is one) and **Edit**.
@@ -86,11 +88,11 @@ Projects the dashboard started keep running if the dashboard restarts, but it no
 
 ## Safety
 
-The page can run commands and write `projects.json`, so the server only accepts its buttons (Start, Stop, Screenshots, Open folder) and its form (save, delete) from its own page: a request needs the dashboard's address as its `Origin` and `Host`, and the page can't be shown inside another site's frame. Another website you visit can't press the buttons or change a project for you, and only the commands in your own `projects.json` can run. The server only listens on 127.0.0.1, so other computers can't reach it.
+The page can run commands and write `projects.json`, so the server only accepts its buttons (Start, Start all, Stop, Screenshots, Open folder) and its form (save, delete) from its own page: a request needs the dashboard's address as its `Origin` and `Host`, and the page can't be shown inside another site's frame. Another website you visit can't press the buttons or change a project for you, and only the commands in your own `projects.json` can run. The server only listens on 127.0.0.1, so other computers can't reach it.
 
 ## Screenshots
 
-The dashboard takes three screenshots of each project's home page, at these sizes:
+The dashboard takes three screenshots of each project's home page, at these sizes, and three more in dark mode when the site has one:
 
 | Name | Width × height | Pixel density | Touch |
 | --- | --- | --- | --- |
@@ -98,18 +100,20 @@ The dashboard takes three screenshots of each project's home page, at these size
 | Tablet | 768 × 1024 | 2× | Yes |
 | Widescreen | 1920 × 1080 | 1× | No |
 
+**Light and dark.** The first set is taken in light mode. Then the page is loaded again with the system set to dark (`prefers-color-scheme: dark`), as a Mac in Dark Mode would ask for it. When the page's background or text color changes, the site has a dark mode (as the Swiss Minimal kit's sites do), and the three sizes are taken again in dark. When nothing changes, there's no dark set, and any from before are removed. A site with only a theme toggle and no system setting gets the light set alone, since the screenshots don't press the toggle.
+
 On a card:
 
-- The widescreen one sits full width under the project's name.
-- All three are in the **Screenshots** accordion under the card's buttons (the kit's PageAccordion). Closed, it says when they were taken ("Taken Dec 8, 12:34"), "None taken yet", or "Last try failed". Open, it shows them side by side, each a link to the full-size image, with **Take screenshots** (or **Retake screenshots**) while the project is running. When it's stopped, the accordion says to start it to take them again. A stopped project with no screenshots has no accordion.
+- The widescreen one sits full width under the project's name, in dark mode when the site has one.
+- All three are in the **Screenshots** accordion under the card's buttons (the kit's PageAccordion). Closed, it says when they were taken ("Taken Dec 8, 12:34", plus "· light and dark" when there are both), "None taken yet", or "Last try failed". Open, it shows them side by side, in a Light row and a Dark row when there are both, each a link to the full-size image, with **Take screenshots** (or **Retake screenshots**) while the project is running. When it's stopped, the accordion says to start it to take them again. A stopped project with no screenshots has no accordion.
 
-**Screenshot all**, beside Refresh, takes them for every running project, three at a time. Each site takes about five seconds. To take them without the page, for example from a scheduled job:
+**Screenshot all**, beside Refresh, takes them for every running project, three at a time. Each site takes about five seconds, or about eight with a dark mode. To take them without the page, for example from a scheduled job:
 
 ```bash
 python3 localhosts.py --screenshots
 ```
 
-- They're saved in `~/.config/localhosts/screenshots/`, one folder per project, named after its folder's path in `~/Projects` (`swiss-minimal-site/mobile.png`, `tablet.png`, `wide.png`). Taking them again replaces them.
+- They're saved in `~/.config/localhosts/screenshots/`, one folder per project, named after its folder's path in `~/Projects` (`swiss-minimal-site/mobile.png`, `tablet.png`, `wide.png`, and `mobile-dark.png`, `tablet-dark.png`, `wide-dark.png` for dark mode). Taking them again replaces them. The page shows them at `http://localhost:9999/screenshots/…`.
 - Screenshots taken here replace the `screenshot` image from `projects.json`, which otherwise takes the widescreen one's place.
 - They use Google Chrome without opening a window, through its DevTools pipe. Chromium, Microsoft Edge or Brave work too. Each size is emulated as a device, so a page's `<meta name="viewport">` and its media queries apply as on a real phone or tablet. Plain `--window-size` can't do that: Chrome won't make a window narrower than 500px.
 - Each size loads the page fresh, waits for it and its fonts to load, then one more second for scripts and animations. The screenshot is the first screen, not the whole page.
@@ -123,7 +127,7 @@ The page uses the [Swiss Minimal](https://www.swissminimal.ch) design kit in dar
 - `swiss/kit/theme.css` and `swiss/kit/fonts.css`: copied from the kit, unchanged. The kit runs as plain CSS here, with no Tailwind.
 - `swiss/fonts/`: Overused Grotesk and Source Code Pro, each with its license (SIL OFL 1.1).
 - `site.css`: the section header grid, which the kit writes with Tailwind classes, written out with the kit's tokens, plus the tabs as links, the cards' extras (the full-width screenshot, the Screenshots accordion, the spinner) and the form's layout and errors.
-- Icons are glyphs from Overused Grotesk itself (▶ ■ ● ◐ × ↻ ↗), so they match the type. The GitHub logo in the footer is the one SVG.
+- Icons are glyphs from Overused Grotesk itself (▶ ■ ● ◐ × ↻ ↗), so they match the type. The font has no folder or camera, so those two (on the Screenshots and Screenshot all buttons) are small SVGs drawn in 2px flat strokes, in the button's own color, like the GitHub logo in the footer.
 - `dashboard.js`: makes Start, Stop and Screenshots work in place, and asks before Delete project. Without it, every button still works by reloading the page. The spinner turns slower when the system asks for reduced motion.
 - `favicon.svg`: the kit's square favicon.
 

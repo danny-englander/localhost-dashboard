@@ -388,8 +388,24 @@ class Chrome:
         shutil.rmtree(self.profile, ignore_errors=True)
 
 
+# The page's colors, to tell whether it changes with the system's light or dark setting: the
+# background and text color of <html> and <body>, and their color-scheme.
+THEME_COLORS = """(() => {
+  const look = (e) => { const s = getComputedStyle(e); return [s.backgroundColor, s.color, s.colorScheme].join(" "); };
+  return look(document.documentElement) + " / " + (document.body ? look(document.body) : "");
+})()"""
+MODES = ("light", "dark")
+
+
+def shot_name(size, mode):
+    """A screenshot's file name, without .png: mobile, tablet, wide, and mobile-dark and so on."""
+    return size if mode == "light" else f"{size}-{mode}"
+
+
 def capture(url, key):
-    """Take the SIZES screenshots of url into SHOTS/key/. Returns an error message, or None."""
+    """Take the SIZES screenshots of url into SHOTS/key/, in light mode, and again in dark mode when the
+    site has one: when its colors change with the system's light or dark setting, as the kit's do.
+    A site without a dark mode loses any dark screenshots from before. Returns an error message, or None."""
     with lock:
         if key in shooting:
             return None
@@ -405,12 +421,15 @@ def capture(url, key):
             target = chrome.call("Target.createTarget", {"url": "about:blank"})["targetId"]
             session = chrome.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
             chrome.call("Page.enable", session=session)
-            for name, _, width, height, scale, touch in SIZES:
+
+            def load(size, mode):
+                """Open the page fresh at a size and in a mode, so it starts out laid out for that screen."""
+                _, _, width, height, scale, touch = size
+                chrome.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-color-scheme", "value": mode}]}, session)
                 chrome.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height,
                             "deviceScaleFactor": scale, "mobile": touch}, session)
                 chrome.call("Emulation.setTouchEmulationEnabled", {"enabled": touch}, session)
                 chrome.events.clear()
-                # Load the page fresh at each size, so it starts out laid out for that screen
                 if err := chrome.call("Page.navigate", {"url": url}, session).get("errorText"):
                     raise RuntimeError(f"Couldn't open {url} ({err})")
                 try:
@@ -423,12 +442,32 @@ def capture(url, key):
                 except TimeoutError:
                     pass                # a page still loading something: take it as it is
                 time.sleep(SETTLE)
+                return chrome.call("Runtime.evaluate", {"expression": THEME_COLORS, "returnByValue": True},
+                                   session).get("result", {}).get("value")
+
+            def save(name):
                 png = base64.b64decode(chrome.call("Page.captureScreenshot", {"format": "png"}, session)["data"])
                 # Write beside it, then swap in, so the page never shows half a file
                 tmp = os.path.join(folder, f".{name}.png")
                 with open(tmp, "wb") as f:
                     f.write(png)
                 os.replace(tmp, os.path.join(folder, f"{name}.png"))
+
+            light_colors = None
+            for i, size in enumerate(SIZES):
+                colors = load(size, "light")
+                light_colors = light_colors if i else colors
+                save(shot_name(size[0], "light"))
+            # Dark mode: the first size again, in dark. Same colors as in light, and the site has none.
+            for i, size in enumerate(SIZES):
+                colors = load(size, "dark")
+                if i == 0 and (not colors or colors == light_colors):
+                    for s in SIZES:
+                        old = os.path.join(folder, f"{shot_name(s[0], 'dark')}.png")
+                        if os.path.exists(old):
+                            os.remove(old)
+                    break
+                save(shot_name(size[0], "dark"))
         finally:
             chrome.close()
         shot_errors.pop(key, None)
@@ -443,18 +482,25 @@ def capture(url, key):
 
 def shots_html(key):
     """(row, newest): the site's screenshots, smallest first, each a link to the full-size image, and
-    the time the newest was taken (0 when there are none)."""
-    items, newest = [], 0
-    for name, label, width, height, _, _ in SIZES:
-        path = os.path.join(SHOTS, key, f"{name}.png")
-        if os.path.isfile(path):
-            mtime = int(os.path.getmtime(path))
-            newest = max(newest, mtime)
-            items.append(f'<a class="shot" href="/shots/{key}/{name}.png?v={mtime}" target="_blank" rel="noopener">'
-                         f'<img src="/shots/{key}/{name}.png?v={mtime}" width="{width}" height="{height}" alt="" '
-                         f'loading="lazy" decoding="async"><span class="small muted">{label} · {width}</span>'
-                         f'<span class="sr-only"> screenshot (opens in a new tab)</span></a>')
-    return (f'<div class="shots">{"".join(items)}</div>' if items else ""), newest
+    the time the newest was taken (0 when there are none). With dark ones too, a row for each mode."""
+    rows, newest = [], 0
+    for mode in MODES:
+        items = []
+        for name, label, width, height, _, _ in SIZES:
+            file = shot_name(name, mode)
+            path = os.path.join(SHOTS, key, f"{file}.png")
+            if os.path.isfile(path):
+                mtime = int(os.path.getmtime(path))
+                newest = max(newest, mtime)
+                items.append(f'<a class="shot" href="/screenshots/{key}/{file}.png?v={mtime}" target="_blank" rel="noopener">'
+                             f'<img src="/screenshots/{key}/{file}.png?v={mtime}" width="{width}" height="{height}" alt="" '
+                             f'loading="lazy" decoding="async"><span class="small muted">{label} · {width}</span>'
+                             f'<span class="sr-only"> screenshot, {mode} mode (opens in a new tab)</span></a>')
+        if items:
+            rows.append((mode, f'<div class="shots">{"".join(items)}</div>'))
+    if len(rows) > 1:   # both modes: each row under its name
+        return "".join(f'<p class="label shots-mode">{mode.title()}</p>{row}' for mode, row in rows), newest
+    return (rows[0][1] if rows else ""), newest
 
 
 def shots_accordion(key, slug, name, live):
@@ -469,6 +515,8 @@ def shots_accordion(key, slug, name, live):
         status = "Last try failed"
     elif newest:
         status = f'Taken {time.strftime("%b %-d, %H:%M", time.localtime(newest))}'
+        if os.path.isfile(os.path.join(SHOTS, key, f"{shot_name(SIZES[0][0], 'dark')}.png")):
+            status += " · light and dark"
     else:
         status = "None taken yet"
     body = row
@@ -517,19 +565,22 @@ def project_card(project, number, ports, dirs, branch_name):
     name = html.escape(project["name"])
     title = (f'<a href="http://localhost:{live[0]}" target="_blank" rel="noopener">{name}'
              f'<span class="sr-only"> (opens in a new tab)</span></a>' if live else name)
-    # Under the title, full width: the widescreen screenshot taken here, or else the projects.json image.
-    # The file's time in the address, so a new screenshot shows up without a stale cached copy.
+    # Under the title, full width: the widescreen screenshot taken here, in dark mode when the site has
+    # one, or else the projects.json image. The file's time in the address, so a new screenshot shows up
+    # without a stale cached copy.
     shot, shot_html, hero = project["screenshot"], "", ""
     key = shot_key(project["dir"])
     wide = next((s for s in SIZES if s[0] == "wide"), None)
-    wide_path = os.path.join(SHOTS, key, "wide.png")
+    hero_file = next((f for f in (shot_name("wide", "dark"), "wide")
+                      if os.path.isfile(os.path.join(SHOTS, key, f"{f}.png"))), None) if wide else None
     if any(os.path.isfile(os.path.join(SHOTS, key, f"{s[0]}.png")) for s in SIZES):
         shot = None             # screenshots taken here replace the projects.json one
-    if wide and os.path.isfile(wide_path):
-        v = int(os.path.getmtime(wide_path))
-        hero = (f'<a class="project-hero" href="/shots/{key}/wide.png?v={v}" target="_blank" rel="noopener">'
-                f'<img src="/shots/{key}/wide.png?v={v}" width="{wide[2]}" height="{wide[3]}" alt="" '
-                f'loading="lazy" decoding="async"><span class="sr-only">Widescreen screenshot of {html.escape(project["name"])} '
+    if hero_file:
+        v = int(os.path.getmtime(os.path.join(SHOTS, key, f"{hero_file}.png")))
+        mode = " in dark mode" if hero_file != "wide" else ""
+        hero = (f'<a class="project-hero" href="/screenshots/{key}/{hero_file}.png?v={v}" target="_blank" rel="noopener">'
+                f'<img src="/screenshots/{key}/{hero_file}.png?v={v}" width="{wide[2]}" height="{wide[3]}" alt="" '
+                f'loading="lazy" decoding="async"><span class="sr-only">Widescreen screenshot of {html.escape(project["name"])}{mode} '
                 f'(opens in a new tab)</span></a>')
     elif shot and os.path.isfile(shot):
         hero = (f'<img class="project-hero" src="/screenshot/{slug}?v={int(os.path.getmtime(shot))}" '
@@ -619,6 +670,15 @@ def shoot_all():
 GITHUB_ICON = ('<svg class="github-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>')
 
 
+# Button icons the font has no glyph for, drawn in 2px flat strokes like the kit's icons, in the
+# button's own text color: a folder (Screenshots folder) and a camera (Screenshot all)
+FOLDER_ICON = ('<svg class="btn-icon" viewBox="0 0 20 16" aria-hidden="true" focusable="false">'
+               '<path d="M1 1h6l2 2.5h10V15H1z" fill="none" stroke="currentColor" stroke-width="2"/></svg>')
+CAMERA_ICON = ('<svg class="btn-icon" viewBox="0 0 20 16" aria-hidden="true" focusable="false">'
+               '<path d="M1 4h4.5l2-3h5l2 3H19v11H1z" fill="none" stroke="currentColor" stroke-width="2"/>'
+               '<circle cx="10" cy="9" r="3.25" fill="none" stroke="currentColor" stroke-width="2"/></svg>')
+
+
 def shell(title, tab, body, form_tab="Add project"):
     """The page around each tab: title, the two tabs (Dashboard, and the form), the tab's body, footer.
     The tabs are links, one page each, so each works without script and has its own address."""
@@ -671,15 +731,21 @@ def dashboard():
         count = "No projects yet"
         listing = (f'<p class="lead empty">Add the dev servers you work on, and start, stop and screenshot '
                    f'them from here. <a class="link" href="/edit">Add your first project</a>.</p>')
-    shoot_all_button = shoot_button("all", "every running project", "Screenshot all")
+    shoot_all_button = shoot_button("all", "every running project", f"{CAMERA_ICON}Screenshot all")
     if not running:
         shoot_all_button = shoot_all_button.replace('<form class="shoot"', '<form class="shoot" hidden', 1)
+    # Start all: hidden while every project is running
+    start_all_button = (f'<form class="start-all" method="post" action="/start-all"{" hidden" if running == len(rows) else ""}>'
+                        f'<button class="btn-outline btn-outline--tertiary" type="submit" aria-label="Start every stopped project">'
+                        f'{glyph("▶")} Start all</button></form>')
     body = f"""  <section class="rule-thick servers projects" aria-labelledby="projects">
     <div class="servers-head">
       <div class="head-actions">
         <a class="btn-outline btn-outline--tertiary refresh" href="/">{glyph("↻")} Refresh</a>
+        {start_all_button}
         {shoot_all_button}
         <a class="btn-outline btn-outline--tertiary refresh" href="/edit">+ Add project</a>
+        <form method="post" action="/open/screenshots"><button class="btn-outline btn-outline--tertiary" type="submit" aria-label="Open the screenshots folder in Finder">{FOLDER_ICON}Screenshots</button></form>
       </div>
       {f'<p class="num small muted servers-range">01–{len(rows):02d}</p>' if rows else ""}
       <h2 class="h2" id="projects">{count}</h2>
@@ -837,9 +903,9 @@ class Handler(BaseHTTPRequestHandler):
             if text is None:
                 return self.send_error(404)
             return self.send(200, "text/plain; charset=utf-8", text.encode())
-        if m := re.fullmatch(r"/shots/([a-z0-9-]+)/([a-z]+)\.png", url.path):
+        if m := re.fullmatch(r"/screenshots/([a-z0-9-]+)/([a-z-]+)\.png", url.path):
             path = os.path.join(SHOTS, m.group(1), m.group(2) + ".png")
-            if m.group(2) not in [s[0] for s in SIZES] or not os.path.isfile(path):
+            if m.group(2) not in [shot_name(s[0], mode) for s in SIZES for mode in MODES] or not os.path.isfile(path):
                 return self.send_error(404)
             with open(path, "rb") as f:
                 return self.send(200, "image/png", f.read())
@@ -871,6 +937,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.save(form)
         if url.path == "/delete":
             return self.delete(form)
+        if url.path == "/start-all":
+            return self.start_all()
+        if url.path == "/open/screenshots":
+            # The screenshots folder in Finder, made first if no screenshots have been taken yet
+            os.makedirs(SHOTS, exist_ok=True)
+            subprocess.run(["/usr/bin/open", SHOTS])
+            return self.send(204)
         if m := re.fullmatch(r"/open/project/([a-z0-9-]+)", url.path):
             return self.open_folder(m.group(1))
         if url.path.startswith("/shoot/"):
@@ -892,6 +965,18 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-Localhosts-Fetch"):
             return self.send(204)
         self.send(303, location=location)
+
+    def start_all(self):
+        """Start every project that isn't running or starting. A missing folder is skipped (its card
+        says "Folder not found")."""
+        ports, dirs = scan()
+        for project in load_projects()[0] or []:
+            if not [p for p in project_ports(project, ports, dirs) if p != PORT]:
+                try:
+                    start_project(project)
+                except FileNotFoundError:
+                    pass
+        self.done("/")
 
     def edit_form(self, slug):
         """The form tab: empty to add a project, or filled in from projects.json to edit one."""
