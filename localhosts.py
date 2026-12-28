@@ -14,6 +14,7 @@ from urllib.parse import urlparse, parse_qs
 
 PORT = 9999
 DEV_COMMANDS = re.compile(r"^(node|python|python3|Python|ruby|php|deno|bun|java|go|uvicorn|gunicorn|hugo|jekyll|caddy|nginx|httpd|vite|next-serv)", re.I)
+HELPER_PORTS = 49152         # the first port the system hands out to programs that don't ask for one
 CONFIG = os.path.expanduser("~/.config/localhosts/projects.json")
 LOGS = os.path.expanduser("~/Library/Logs/localhosts")
 # Screenshot types the page will show. No SVG: opened on its own, an SVG could run script as this dashboard.
@@ -238,6 +239,14 @@ def project_ports(project, ports, dirs):
         return [project["port"]] if project["port"] in ports else []
     return sorted(port for port, (pid, cmd) in ports.items()
                   if dirs.get(pid) == project["dir"] and DEV_COMMANDS.match(cmd or ""))
+
+
+def site_ports(project, ports, dirs):
+    """The ports to show and link to: a project's ports without the helpers its dev server opens next
+    to the site (Netlify's local storage server, say, which answers a browser with "access denied").
+    Helpers take whatever port the system hands out, from HELPER_PORTS up. A "port" always counts."""
+    return [p for p in project_ports(project, ports, dirs)
+            if p != PORT and (p < HELPER_PORTS or p == project["port"])]
 
 
 def find_nvmrc(folder):
@@ -549,9 +558,11 @@ def project_card(project, number, ports, dirs, branch_name):
     """(card, running): one project's card, and whether it's running."""
     home = os.path.expanduser("~")
     slug = project["slug"]
-    live = [p for p in project_ports(project, ports, dirs) if p != PORT]
+    live = site_ports(project, ports, dirs)
     proc = started.get(slug)
-    alive = proc is not None and proc.poll() is None
+    # Only helper ports open so far: the site itself is still on its way
+    alive = (proc is not None and proc.poll() is None) or any(
+        p != PORT for p in project_ports(project, ports, dirs))
     if live:
         state = f'{glyph("●")} Running on ' + ", ".join(f"localhost:{p}" for p in live)
     elif alive:
@@ -638,7 +649,7 @@ def card_json(slug):
     number, project = found
     card, _ = project_card(project, number, ports, dirs, branch(project["dir"]))
     state = re.search(r'data-state="(\w+)"', card).group(1)
-    running = sum(bool([x for x in project_ports(p, ports, dirs) if x != PORT]) for p in projects)
+    running = sum(bool(site_ports(p, ports, dirs)) for p in projects)
     return {"html": card, "state": state, "running": running, "total": len(projects)}
 
 
@@ -654,7 +665,7 @@ def shoot_targets():
     ports, dirs = scan()
     targets = {}
     for project in load_projects()[0] or []:
-        live = [p for p in project_ports(project, ports, dirs) if p != PORT]
+        live = site_ports(project, ports, dirs)
         if live:
             targets.setdefault(shot_key(project["dir"]), f"http://localhost:{live[0]}/")
     return targets
@@ -1060,7 +1071,7 @@ class Handler(BaseHTTPRequestHandler):
         url = key = None
         if kind == "project":
             project = next((p for p in load_projects()[0] or [] if p["slug"] == ident), None)
-            live = [p for p in project_ports(project, ports, dirs) if p != PORT] if project else []
+            live = site_ports(project, ports, dirs) if project else []
             if live:
                 url, key = f"http://localhost:{live[0]}/", shot_key(project["dir"])
         if not url:
