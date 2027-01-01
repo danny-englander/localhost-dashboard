@@ -7,7 +7,7 @@ The Add project tab is a form that adds, edits and deletes projects in projects.
 Screenshots buttons take mobile, tablet and widescreen shots of a site with headless Chrome.
 Run:  python3 localhosts.py --screenshots      to take them for every running project, without the page.
 """
-import base64, getpass, hashlib, html, json, os, pwd, re, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import base64, getpass, hashlib, html, json, os, pwd, re, select, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -15,6 +15,10 @@ from urllib.parse import urlparse, parse_qs
 PORT = 9999
 DEV_COMMANDS = re.compile(r"^(node|python|python3|Python|ruby|php|deno|bun|java|go|uvicorn|gunicorn|hugo|jekyll|caddy|nginx|httpd|vite|next-serv)", re.I)
 HELPER_PORTS = 49152         # the first port the system hands out to programs that don't ask for one
+# Dev servers that take --port, and the port each starts looking from: Start gives these a free one.
+PORT_TOOLS = [(re.compile(r"astro(\s+(dev|--\S+).*)?"), 4321),
+              (re.compile(r"vite(\s+(dev|serve|--\S+).*)?"), 5173),
+              (re.compile(r"next\s+dev(\s.*)?"), 3000)]
 CONFIG = os.path.expanduser("~/.config/localhosts/projects.json")
 LOGS = os.path.expanduser("~/Library/Logs/localhosts")
 # Screenshot types the page will show. No SVG: opened on its own, an SVG could run script as this dashboard.
@@ -39,17 +43,33 @@ CHROMES = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 
 
 def listening():
-    out = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"],
+    """{port: [(pid, cmd, family, host)]}: every listener. Two servers can share a port, one on
+    [::1] and the other on * (all addresses), say, since the system counts those as different."""
+    out = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpctn"],
                          capture_output=True, text=True).stdout
-    found, pid, cmd = {}, None, None
+    found, pid, cmd, family = {}, None, None, None
     for line in out.splitlines():
         tag, val = line[0], line[1:]
         if tag == "p": pid = val
         elif tag == "c": cmd = val
+        elif tag == "t": family = val
         elif tag == "n":
-            port = int(val.rsplit(":", 1)[1])
-            found.setdefault(port, (pid, cmd))
+            host, port = val.rsplit(":", 1)
+            found.setdefault(int(port), []).append((pid, cmd, family, host))
     return found
+
+
+def answering(listeners, name):
+    """The pid that answers on a port at "localhost" or "127.0.0.1", or None. An exact address wins
+    over *, browsers try localhost as [::1] first, and an IPv6 * takes IPv4 connections too."""
+    order = [("IPv4", "127.0.0.1"), ("IPv4", "*"), ("IPv6", "*")]
+    if name == "localhost":
+        order = [("IPv6", "[::1]"), ("IPv6", "*")] + order
+    return next((pid for want in order for pid, _, family, host in listeners if (family, host) == want), None)
+
+
+def pids_of(ports):
+    return sorted({pid for listeners in ports.values() for pid, *_ in listeners})
 
 
 def cwds(pids):
@@ -84,6 +104,7 @@ def glyph(char):
 # ---------- Projects: dev servers listed in projects.json, started and stopped from the page ----------
 
 started = {}                 # slug -> Popen, for the projects this dashboard started
+given = {}                   # slug -> the port Start gave it
 lock = threading.Lock()
 
 
@@ -231,22 +252,39 @@ def log_path(slug):
     return os.path.join(LOGS, f"{slug}.log")
 
 
-def project_ports(project, ports, dirs):
-    """The ports a project is listening on. With a "port", just that one. Without, dev servers
-    (DEV_COMMANDS) started in its folder: not, say, an editor or an AI agent open in the same folder,
-    which Stop would otherwise end too."""
+def project_listeners(project, ports, dirs):
+    """{port: pids}: the ports a project is listening on, and its processes there. With a "port", just
+    that one: the servers on it from the project's folder, or else whichever answers there. Without, dev
+    servers (DEV_COMMANDS) started in its folder: not, say, an editor or an AI agent open in the same
+    folder, which Stop would otherwise end too."""
     if project["port"]:
-        return [project["port"]] if project["port"] in ports else []
-    return sorted(port for port, (pid, cmd) in ports.items()
-                  if dirs.get(pid) == project["dir"] and DEV_COMMANDS.match(cmd or ""))
+        listeners = ports.get(project["port"])
+        if not listeners:
+            return {}
+        own = {pid for pid, *_ in listeners if dirs.get(pid) == project["dir"]}
+        return {project["port"]: own or {answering(listeners, "localhost") or listeners[0][0]}}
+    found = {}
+    for port, listeners in sorted(ports.items()):
+        own = {pid for pid, cmd, *_ in listeners
+               if dirs.get(pid) == project["dir"] and DEV_COMMANDS.match(cmd or "")}
+        if own:
+            found[port] = own
+    return found
 
 
-def site_ports(project, ports, dirs):
-    """The ports to show and link to: a project's ports without the helpers its dev server opens next
-    to the site (Netlify's local storage server, say, which answers a browser with "access denied").
-    Helpers take whatever port the system hands out, from HELPER_PORTS up. A "port" always counts."""
-    return [p for p in project_ports(project, ports, dirs)
-            if p != PORT and (p < HELPER_PORTS or p == project["port"])]
+def site_addresses(project, ports, dirs):
+    """The addresses to show and link to, like "localhost:4321": a project's ports without the helpers
+    its dev server opens next to the site (Netlify's local storage server, say, which answers a browser
+    with "access denied"). Helpers take whatever port the system hands out, from HELPER_PORTS up. A
+    "port" always counts. When another project's server answers at localhost on the same port, the
+    address is 127.0.0.1, if this one answers there."""
+    addresses = []
+    for port, own in project_listeners(project, ports, dirs).items():
+        if port == PORT or (port >= HELPER_PORTS and port != project["port"]):
+            continue
+        name = next((n for n in ("localhost", "127.0.0.1") if answering(ports[port], n) in own), "localhost")
+        addresses.append(f"{name}:{port}")
+    return addresses
 
 
 def find_nvmrc(folder):
@@ -259,9 +297,52 @@ def find_nvmrc(folder):
         folder = parent
 
 
+def port_option(project):
+    """(first port to try, text that adds a --port to the project's command), or None to run it as it
+    is: it has a "port", names a port itself, or doesn't end in one of PORT_TOOLS. Looks through
+    `npm run dev` and the like to the script in package.json."""
+    command = project["command"].strip()
+    if project["port"]:
+        return None
+    script, option = command, " --port "
+    run = re.fullmatch(r"(npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)(\s+--\s.*)?", command)
+    if run:
+        try:
+            with open(os.path.join(project["dir"], "package.json"), encoding="utf-8") as f:
+                script = json.load(f)["scripts"][run.group(2)]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if not isinstance(script, str):
+            return None
+        if run.group(1) == "npm" and not run.group(3):
+            option = " -- --port "          # npm passes on only what follows --
+    if re.search(r"(^|\s)(--port|-p)\b|\bPORT=", f"{script} {command}"):
+        return None
+    # What's added goes at the very end, so only the last command in the script counts
+    last = re.sub(r"^(npx\s+|\w+=\S*\s+)+", "", re.split(r"&&|\|\||[;&|]", script)[-1].strip())
+    return next(((first, option) for tool, first in PORT_TOOLS if tool.fullmatch(last)), None)
+
+
+def free_port(first):
+    """The first port from `first` up that nothing listens on, at any address, and that no project has
+    or was given (one just started may not be listening yet). Dev servers look for a free port too, but
+    only at their own address, so two of them can settle on the same one. Call it holding `lock`."""
+    taken = set(listening()) | {p["port"] for p in load_projects()[0] or []}
+    taken |= {port for slug, port in given.items() if slug in started and started[slug].poll() is None}
+    def answers(port):          # lsof doesn't list other users' servers
+        for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+            with socket.socket(family, socket.SOCK_STREAM) as s:
+                s.settimeout(0.5)
+                if s.connect_ex((host, port)) == 0:
+                    return True
+        return False
+    return next((p for p in range(first, HELPER_PORTS) if p not in taken and not answers(p)), None)
+
+
 def start_project(project):
     """Run the project's command in its folder, in your login shell, so PATH, nvm and the like are set
-    up as in a terminal. With an .nvmrc in the folder or above, `nvm use` runs first. Output goes to its log."""
+    up as in a terminal. With an .nvmrc in the folder or above, `nvm use` runs first. A dev server that
+    takes a --port gets a free one of its own. Output goes to its log."""
     with lock:
         proc = started.get(project["slug"])
         if proc and proc.poll() is None:
@@ -269,12 +350,19 @@ def start_project(project):
         if not os.path.isdir(project["dir"]):
             raise FileNotFoundError(project["dir"])
         os.makedirs(LOGS, exist_ok=True)
-        script = project["command"]
+        command = project["command"]
+        given.pop(project["slug"], None)
+        option = port_option(project)
+        port = free_port(option[0]) if option else None
+        if port:
+            given[project["slug"]] = port
+            command += f"{option[1]}{port}"
+        script = command
         if find_nvmrc(project["dir"]):
             script = f"type nvm >/dev/null 2>&1 && nvm use; {script}"
         shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/zsh"
         with open(log_path(project["slug"]), "ab") as log:
-            log.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')}  {project['command']}\n".encode())
+            log.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')}  {command}\n".encode())
             log.flush()
             started[project["slug"]] = subprocess.Popen(
                 [shell, "-l", "-i", "-c", script], cwd=project["dir"], stdin=subprocess.DEVNULL,
@@ -298,8 +386,8 @@ def stop_project(project):
                 break
         return
     ports = listening()
-    dirs = cwds(sorted({p for p, _ in ports.values()}))
-    for pid in {ports[port][0] for port in project_ports(project, ports, dirs) if port != PORT}:
+    dirs = cwds(pids_of(ports))
+    for pid in {pid for port, own in project_listeners(project, ports, dirs).items() if port != PORT for pid in own}:
         try:
             os.kill(int(pid), signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
@@ -558,13 +646,13 @@ def project_card(project, number, ports, dirs, branch_name):
     """(card, running): one project's card, and whether it's running."""
     home = os.path.expanduser("~")
     slug = project["slug"]
-    live = site_ports(project, ports, dirs)
+    live = site_addresses(project, ports, dirs)
     proc = started.get(slug)
     # Only helper ports open so far: the site itself is still on its way
     alive = (proc is not None and proc.poll() is None) or any(
-        p != PORT for p in project_ports(project, ports, dirs))
+        p != PORT for p in project_listeners(project, ports, dirs))
     if live:
-        state = f'{glyph("●")} Running on ' + ", ".join(f"localhost:{p}" for p in live)
+        state = f'{glyph("●")} Running on ' + ", ".join(live)
     elif alive:
         state = f'{glyph("◐")} Starting…'
     elif proc is not None:
@@ -574,7 +662,7 @@ def project_card(project, number, ports, dirs, branch_name):
     else:
         state = f'{glyph("●")} Stopped'
     name = html.escape(project["name"])
-    title = (f'<a href="http://localhost:{live[0]}" target="_blank" rel="noopener">{name}'
+    title = (f'<a href="http://{live[0]}" target="_blank" rel="noopener">{name}'
              f'<span class="sr-only"> (opens in a new tab)</span></a>' if live else name)
     # Under the title, full width: the widescreen screenshot taken here, in dark mode when the site has
     # one, or else the projects.json image. The file's time in the address, so a new screenshot shows up
@@ -649,14 +737,14 @@ def card_json(slug):
     number, project = found
     card, _ = project_card(project, number, ports, dirs, branch(project["dir"]))
     state = re.search(r'data-state="(\w+)"', card).group(1)
-    running = sum(bool(site_ports(p, ports, dirs)) for p in projects)
+    running = sum(bool(site_addresses(p, ports, dirs)) for p in projects)
     return {"html": card, "state": state, "running": running, "total": len(projects)}
 
 
 def scan():
     """(ports, dirs): what's listening, and each listener's folder."""
     ports = listening()
-    return ports, cwds(sorted({p for p, _ in ports.values()}))
+    return ports, cwds(pids_of(ports))
 
 
 def shoot_targets():
@@ -665,9 +753,9 @@ def shoot_targets():
     ports, dirs = scan()
     targets = {}
     for project in load_projects()[0] or []:
-        live = site_ports(project, ports, dirs)
+        live = site_addresses(project, ports, dirs)
         if live:
-            targets.setdefault(shot_key(project["dir"]), f"http://localhost:{live[0]}/")
+            targets.setdefault(shot_key(project["dir"]), f"http://{live[0]}/")
     return targets
 
 
@@ -982,7 +1070,7 @@ class Handler(BaseHTTPRequestHandler):
         says "Folder not found")."""
         ports, dirs = scan()
         for project in load_projects()[0] or []:
-            if not [p for p in project_ports(project, ports, dirs) if p != PORT]:
+            if not [p for p in project_listeners(project, ports, dirs) if p != PORT]:
                 try:
                     start_project(project)
                 except FileNotFoundError:
@@ -1071,9 +1159,9 @@ class Handler(BaseHTTPRequestHandler):
         url = key = None
         if kind == "project":
             project = next((p for p in load_projects()[0] or [] if p["slug"] == ident), None)
-            live = site_ports(project, ports, dirs) if project else []
+            live = site_addresses(project, ports, dirs) if project else []
             if live:
-                url, key = f"http://localhost:{live[0]}/", shot_key(project["dir"])
+                url, key = f"http://{live[0]}/", shot_key(project["dir"])
         if not url:
             return self.send_error(404)
         capture(url, key)

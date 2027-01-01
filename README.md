@@ -80,6 +80,8 @@ The file is read on every page load, so edits by hand show up when you press Ref
 
 **How Start runs a command.** It opens your login shell (zsh on a Mac) as if in a new terminal, so your `PATH`, nvm, Homebrew and the like are set up, changes to `dir`, and runs `command`. When the folder or one above it has an `.nvmrc`, it runs `nvm use` first, so each project gets the Node version it asks for. A server takes a few seconds to come up: the card shows ◐ Starting… and updates itself once it's up. (Without script, press Refresh.)
 
+**Every site gets its own port.** When a command runs Astro, Vite or Next.js, directly or through a `package.json` script like `npm run dev`, Start finds a port that nothing else uses and adds it to the command (`npm run dev -- --port 4326`; the log shows it). It looks from the tool's usual port up: 4321, 5173 or 3000. Dev servers look for a free port themselves, but one started with `--host` and one without can settle on the same port, and then `localhost` opens only one of them. Start leaves a command alone when the project has a `port`, when the command or script names a port itself, and when it runs anything else. If servers you started some other way do share a port, the card of the one `localhost` doesn't reach links to `127.0.0.1` instead.
+
 **Stop** ends the command and everything it started. For a project you started some other way, such as in a terminal, it stops the processes listening on that project's ports.
 
 **Logs** are in `~/Library/Logs/localhosts/`, one file per project. The Log button shows the last 64 KB.
